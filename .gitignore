@@ -104,3 +104,5 @@ package-lock.json
 .secret_key
 
 app/static/app/js/vendor/webxr-input-profiles
+
+testing/*

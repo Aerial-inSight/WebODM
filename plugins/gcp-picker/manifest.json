@@ -1,0 +1,10 @@
+{
+  "name": "GCP Picker",
+  "webodmMinVersion": "4.0.0",
+  "description": "Pick ground control observations using images ranked by distance.",
+  "version": "0.2.3",
+  "author": "Aerial Insight",
+  "tags": ["gcp"],
+  "experimental": true,
+  "deprecated": false
+}
