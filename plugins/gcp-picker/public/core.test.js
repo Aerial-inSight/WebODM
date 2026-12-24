@@ -1,10 +1,69 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
-const {distance, reviewCropGeometry, cameraMetadata, candidateEstimate, rankCandidates, parsePoints, exportPicks, parseObservations, parseSession} = require('./core');
+const {distance, reviewCropGeometry, cameraMetadata, imageHeading, candidateEstimate, rankCandidates, parsePoints, exportPicks, parseObservations, parseSession, compareProfile, matchCrop, rotationGeometry, inverseRotation, rotationCandidates, projectMatches} = require('./core');
 const path = require('node:path');
 const webpack = require('webpack');
 const exifr = require('exifr');
+const {efficientLoFtrCpuNodes, isEmptyMatchGpuError} = require('./auto-device');
+
+test('GPU compatibility targets known float16 nodes and identifies empty-match dispatches', () => {
+  const nodes = efficientLoFtrCpuNodes();
+  assert.equal(nodes.length, 98);
+  assert.ok(nodes.includes('/loftr_coarse/layers.0/rope_pos_enc/Slice_5'));
+  assert.ok(nodes.includes('/loftr_coarse/layers.6/rope_pos_enc_3/Cast_1'));
+  assert.equal(new Set(nodes).size, nodes.length);
+  assert.ok(isEmptyMatchGpuError(new Error("Softmax node '/fine_matching/Softmax_1': Invalid dispatch group size (0, 1, 1)")));
+  assert.equal(isEmptyMatchGpuError(new Error("Softmax node '/fine_matching/Softmax_1': device lost")), false);
+  assert.equal(isEmptyMatchGpuError(new Error("other node: Invalid dispatch group size (0, 1, 1)")), false);
+});
+
+test('rotation geometry maps arbitrary orientations back to original pixels', () => {
+  for (const angle of [0, 37, 90, 180, 275]) {
+    const g = rotationGeometry(5280, 3956, angle), x = 3519.15, y = 778.89;
+    const dx = x - 2640, dy = y - 1978;
+    const turned = {x: g.cos * dx - g.sin * dy + g.width / 2, y: g.sin * dx + g.cos * dy + g.height / 2};
+    const original = inverseRotation(g, turned.x, turned.y);
+    assert.ok(Math.abs(original.x - x) < 1e-8 && Math.abs(original.y - y) < 1e-8);
+  }
+  const angles = rotationCandidates(10, 47, true);
+  assert.ok(angles.includes(37) && angles.includes(323) && angles.includes(180) && angles.includes(45));
+  assert.deepEqual(rotationCandidates(null, null, false), [0, 180]);
+  assert.equal(imageHeading({FlightYawDegree: '-72.5', GimbalYawDegree: '107'}), -72.5);
+  assert.equal(imageHeading({GimbalYawDegree: 48}), 48);
+  assert.equal(imageHeading(null), null);
+});
+
+test('matching crops stay inside the image and preserve the picked location near edges', () => {
+  assert.deepEqual(matchCrop(2000, 1500, {x: 10, y: 1490}), {x: 0, y: 476, size: 1024, pointX: 10, pointY: 1014});
+  assert.deepEqual(matchCrop(2000, 1500, {x: 1000, y: 750}), {x: 488, y: 238, size: 1024, pointX: 512, pointY: 512});
+  assert.equal(matchCrop(100, 100, {x: 20, y: 30}), null);
+  assert.equal(matchCrop(2000, 1500, {x: 2000, y: 10}), null);
+});
+
+test('profiles flag changed coordinates, CRS, new and missing points', () => {
+  const source = 'EPSG:4326\nA -106 35 10\nB -106.1 35.1 11';
+  const profile = {version: 1, source, references: []};
+  const current = parsePoints('EPSG:4326\nA -106.0 35 10\nB -106.1 35.1 12\nC -106.2 35.2 13');
+  const result = compareProfile(profile, current.crs, current.points);
+  assert.equal(result.statuses.get('A'), 'unchanged');
+  assert.equal(result.statuses.get('B'), 'moved');
+  assert.equal(result.statuses.get('C'), 'new');
+  assert.deepEqual(compareProfile(profile, 'EPSG:4269', current.points).statuses.get('A'), 'crs-changed');
+  assert.deepEqual(compareProfile(profile, current.crs, current.points.slice(0, 1)).missing, ['B']);
+});
+
+test('match projection rejects unsupported or degenerate locations', () => {
+  const from = [], to = [];
+  for (let y = 0; y < 5; y++) for (let x = 0; x < 5; x++) {
+    from.push([40 + x * 10, 40 + y * 10]); to.push([50 + x * 10, 35 + y * 10]);
+  }
+  from.push([52, 53], [65, 72]); to.push([5, 9], [300, 300]);
+  const projected = projectMatches(from, to, [60, 60], 200, 200, 50);
+  assert.ok(projected && Math.abs(projected.x - 70) < 0.01 && Math.abs(projected.y - 55) < 0.01);
+  assert.equal(projectMatches(from, to, [190, 190], 500, 500, 30), null);
+  assert.equal(projectMatches(Array(10).fill([10, 10]), Array(10).fill([20, 20]), [10, 10], 200, 200), null);
+});
 
 test('preserves mixed-unit sample coordinates through export', () => {
   const fixture = readFileSync('../../../testing/WebODM_POSM_GCPi_EPSG_6529_meters.txt', 'utf8');

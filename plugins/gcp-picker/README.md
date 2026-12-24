@@ -73,6 +73,77 @@ depending on the selected basemap.
 The picker does not block navigation or closing the application. If automatic
 saving fails, download a backup before leaving; keep a GCP export as well.
 
+## Experimental auto-pick
+
+Auto-pick matches the terrain around one manually accepted GCP pick to the
+images currently visible in the grid. It runs locally in a browser worker;
+images and the model are not uploaded. Automatic device selection attempts to
+use a high-performance WebGPU adapter and falls back to WebAssembly on the CPU
+if the GPU is unavailable or inference fails. The supported EfficientLoFTR
+model runs its incompatible half-precision operations on the CPU. If the GPU
+reports that an orientation has no coarse correspondences, the picker moves on
+without repeating it on the CPU. CPU and GPU numerical results can differ near
+the matching threshold, so this can miss a borderline candidate. Other
+operations can also run on the CPU even when WebGPU is active. The processing-device indicator shows the
+selected backend. Choose **CPU only** to compare or troubleshoot. Actual WebGPU
+availability depends on the WebODM window, browser, graphics driver and model.
+This is an experiment, not a trained project-specific detector. It has been
+tested on a small number of image pairs from two surveys. No repeat-survey
+profile is implemented yet.
+
+Select the compatible `eloftr_outdoor_opt.onnx` model in the model file input.
+The model is not included in the plugin. The test model is the outdoor optimized
+ONNX conversion at https://huggingface.co/SpatialHub/efficient-loftr-onnx.
+The conversion is labeled Apache-2.0, but the original EfficientLoFTR project
+currently publishes a different license with organizational registration
+requirements: https://github.com/zju3dv/EfficientLoFTR/blob/main/LICENSE.
+Check the applicable terms before using it for organizational work.
+
+Load a GCP file and images; select the GCP and manually pick it in one image.
+With that reference image open, choose the model and click **Suggest picks for
+shown images**. Existing accepted picks are never overwritten. Active grid
+filters limit the search; images with rotated EXIF orientation are skipped.
+When heading metadata is available, the matcher tries orientations derived from
+the reference and candidate headings, as well as 0 and 180 degrees. With
+missing or inaccurate headings, enable **Search additional orientations** to
+try a 15-degree grid over the full circle. This can take much longer, and no
+finite search guarantees a match at every possible heading. The matcher may
+skip images where it cannot find enough reliable local correspondences,
+including near edges. The status shows the most recent skip reason. A match is
+not proof that the target is visible.
+
+If an orientation takes too long, use **Skip current orientation** to move on
+without waiting. The matcher restarts on the next orientation and retains other
+unfinished images, so model loading can take a few seconds again. Skipped
+orientations are not checked and can contain a valid GCP; revisit the image
+manually or run matching again if needed. Actual GPU errors still cause the
+picker to fall back to the CPU and report the change.
+
+Orange borders indicate unreviewed suggestions. Select **Show only suggestions**
+to review them. Use the **Accept** button on a thumbnail without opening the
+image, or use **Accept all** to accept all ready suggestions for the selected
+GCP, including suggestions hidden by filters. Bulk acceptance is one undoable
+operation. Open a thumbnail and use **Accept suggestion** or **Reject
+suggestion**, or click the correct location to replace the suggestion with a
+manual pick. Only accepted picks are exported or stored in session backups.
+
+By default, correcting a suggested or accepted pick automatically refreshes the
+remaining unreviewed suggestions for that GCP using the corrected pick as the
+reference. The current GCP's unfinished matching candidates are included if
+the correction interrupts an active search. If another GCP is being matched,
+the refresh waits for that search to finish. Existing accepted picks are never
+replaced. Older suggestions are shown with dashed borders and cannot be accepted
+until refreshed; if a refresh cannot find a new match, the old suggestion stays
+marked and can still be corrected manually or rejected. Cancel stops matching
+and queued refreshes. Choose an accepted reference image and **Refresh
+suggestions** to try again. Turn off **Refresh remaining suggestions after
+correcting a pick** to avoid automatic processing. Undoing or redoing a
+correction marks related suggestions for refresh rather than silently accepting
+predictions made from a different reference.
+Suggestions are temporary and disappear when images are replaced or the picker
+is closed. Cancel stops the current matching operation; completed suggestions
+remain available until the session or images change.
+
 The repository's top-level `plugins/` directory holds source code; WebODM does
 not discover plugins directly from it. For a source checkout, run `npm install`
 in `public` to build. Install the plugin using WebODM's plugin upload, with a
@@ -80,3 +151,6 @@ ZIP containing the `gcp-picker` directory and the generated `public/build`
 directory. The sample-based
 tests use `node --test core.test.js` from `public` and require the provided
 files in the repository's ignored `testing/` directory.
+After building, `node --test auto-ui.test.cjs` exercises suggestion controls,
+undo, cancellation and refresh races in headless Microsoft Edge. Set
+`GCP_TEST_BROWSER` to a different Chromium-compatible executable if needed.

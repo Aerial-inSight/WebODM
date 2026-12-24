@@ -1,7 +1,7 @@
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import exifr from 'exifr';
-import {cameraMetadata, rankCandidates, reviewCropGeometry, parsePoints, exportPicks, parseObservations, parseSession} from './core';
+import {cameraMetadata, imageHeading, rankCandidates, reviewCropGeometry, parsePoints, exportPicks, parseObservations, parseSession} from './core';
 import './picker.css';
 
 const root = document.getElementById('gcp-picker-root');
@@ -18,17 +18,30 @@ root.innerHTML = `<section class="gcp-picker">
     <button id="new-session" type="button">Start new session</button>
     <button id="export" type="button">Export accepted picks</button></div>
   <div id="session-status" role="status"></div><div id="gcp-status" role="status"></div><div id="status" role="status"></div>
+  <fieldset class="auto-pick"><legend>Experimental auto-pick</legend>
+    <p>Pick the selected GCP manually in the open image first. The matcher searches the images currently shown in the grid, using a locally selected model. Suggestions may be wrong and must be reviewed. They are not included in exports until accepted and are not saved across sessions.</p>
+    <label>EfficientLoFTR outdoor ONNX model <input id="auto-model" type="file" accept=".onnx"></label>
+    <label>Processing device <select id="auto-device"><option value="auto">Automatic: GPU preferred</option><option value="cpu">CPU only</option></select></label>
+    <label><input id="auto-thorough" type="checkbox"> Search additional orientations (much slower)</label>
+    <label><input id="auto-refresh" type="checkbox" checked> Refresh remaining suggestions after correcting a pick</label>
+    <button id="auto-start" type="button">Suggest picks for shown images</button> <button id="auto-skip" type="button" disabled>Skip current orientation</button> <button id="auto-cancel" type="button" disabled>Cancel matching</button>
+    <span id="auto-backend" role="status"></span> <span id="auto-status" role="status"></span>
+    <div id="auto-skip-note" role="status"></div>
+  </fieldset>
   <div class="workspace"><div><h3>Control points</h3><div id="map"></div><div class="gcp-legend"><span class="legend-dot unpicked"></span> No accepted picks <span class="legend-dot picked"></span> Has accepted picks <span class="legend-dot selected"></span> Selected outline</div><select id="points" size="10" aria-label="Control points"></select></div>
-  <div><h3>Images</h3><label>Rank images <select id="ranking"><option value="coverage">Estimated coverage, then distance</option><option value="distance">Distance only</option></select></label><p class="ranking-help">Coverage is a rough nadir estimate using camera metadata and takeoff-relative altitude, not proof of visibility. All images remain available unless filtered.</p><label><input id="picked-only" type="checkbox"> Show only images with picks for this GCP</label><br><label><input id="hide-picked" type="checkbox"> Hide images already picked for this GCP</label><br><label class="thumbnail-size-control">Thumbnail size <input id="thumbnail-size" type="range" min="80" max="220" step="10" value="100"> <output id="thumbnail-size-value">100 px</output></label><div id="image-count" aria-live="polite"></div><div id="image-list" aria-label="Ranked images"></div></div>
+  <div><h3>Images</h3><label>Rank images <select id="ranking"><option value="coverage">Estimated coverage, then distance</option><option value="distance">Distance only</option></select></label><p class="ranking-help">Coverage is a rough nadir estimate using camera metadata and takeoff-relative altitude, not proof of visibility. All images remain available unless filtered.</p><label><input id="picked-only" type="checkbox"> Show only images with picks for this GCP</label><br><label><input id="hide-picked" type="checkbox"> Hide images already picked for this GCP</label><br><label><input id="suggested-only" type="checkbox"> Show only suggestions for this GCP</label><br><label class="thumbnail-size-control">Thumbnail size <input id="thumbnail-size" type="range" min="80" max="220" step="10" value="100"> <output id="thumbnail-size-value">100 px</output></label><div class="suggestion-actions"><button id="accept-all-suggestions" type="button" disabled>Accept all suggestions for this GCP</button> <button id="refresh-suggestions" type="button" disabled>Refresh suggestions</button><span id="suggestion-count"></span></div><div id="image-count" aria-live="polite"></div><div id="image-list" aria-label="Ranked images"></div></div>
   <div><h3 id="image-title">Select an image</h3><p>Click the target to save or replace its pick. Use the left and right arrow keys to move between shown images. Coordinates are measured in original image pixels.</p>
     <div class="zoom-controls"><button id="zoom-out" type="button" aria-label="Zoom out">−</button> <button id="zoom-in" type="button" aria-label="Zoom in">+</button> <button id="zoom-reset" type="button">Fit</button> Scroll to zoom; drag to pan; click to pick</div>
     <div id="image-scroll" tabindex="0" aria-label="Image picker"><div id="image-view"><img id="image" draggable="false" alt="Selected aerial image"><span id="crosshair" aria-hidden="true">+</span></div></div>
     <div id="pick-info">No pick for this point and image</div>
+    <button id="accept-suggestion" type="button" disabled>Accept suggestion</button> <button id="reject-suggestion" type="button" disabled>Reject suggestion</button>
     <button id="remove" type="button" disabled>Remove accepted pick</button>
     <button id="undo" type="button" disabled>Undo</button> <button id="redo" type="button" disabled>Redo</button></div></div>
   <p class="shortcut-help">Shortcuts: ← / → image · [ / ] GCP · Delete remove pick · G thumbnail grid · Ctrl+Z / Ctrl+Y undo/redo</p><p id="accepted-count"></p></section>`;
 const el = id => document.getElementById(id);
-const state = {source: '', crs: '', points: [], images: [], inventory: new Map(), point: null, image: null, savedImage: null, accepted: new Map(), objectUrl: null, generation: 0, zoom: 1};
+const state = {source: '', crs: '', points: [], images: [], inventory: new Map(), point: null, image: null, savedImage: null, accepted: new Map(), suggestions: new Map(), suggestionRevisions: new Map(), suggestionEpochs: new Map(), objectUrl: null, generation: 0, zoom: 1};
+let autoWorker = null, autoJob = null, refreshTimer = null, pendingRefresh = null;
+const queuedRefreshes = new Map();
 const map = L.map('map').setView([0, 0], 2);
 const street = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'}).addTo(map);
 const satellite = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
@@ -47,9 +60,26 @@ function clearHistory() { history.undo = []; history.redo = []; updateHistory();
 function updateHistory() { el('undo').disabled = !history.undo.length; el('redo').disabled = !history.redo.length; }
 function applyChanges(changes, forward) {
   changes.forEach(change => {
+    state.suggestionEpochs.set(change.pair, (state.suggestionEpochs.get(change.pair) || 0) + 1);
     const value = forward ? change.after : change.before;
-    if (value) state.accepted.set(change.pair, {...value}); else state.accepted.delete(change.pair);
+    if (value) { state.suggestions.delete(change.pair); state.accepted.set(change.pair, {...value}); } else state.accepted.delete(change.pair);
+    if (!forward && change.suggestionBefore && !value) {
+      const [id] = JSON.parse(change.pair), revision = state.suggestionRevisions.get(id) || 0;
+      const old = change.suggestionBefore;
+      const referenceChanged = old.referencePair && JSON.stringify(state.accepted.get(old.referencePair)) !== old.referencePick;
+      state.suggestions.set(change.pair, {...old, stale: !!old.stale || (old.revision || 0) !== revision || !!referenceChanged});
+    }
   });
+  const changedPairs = new Set(changes.map(change => change.pair)), stalePoints = new Set();
+  state.suggestions.forEach((suggestion, pair) => {
+    if (suggestion.referencePair && changedPairs.has(suggestion.referencePair) && JSON.stringify(state.accepted.get(suggestion.referencePair)) !== suggestion.referencePick) {
+      suggestion.stale = true; stalePoints.add(JSON.parse(pair)[0]);
+    }
+  });
+  stalePoints.forEach(id => state.suggestionRevisions.set(id, (state.suggestionRevisions.get(id) || 0) + 1));
+  if (autoJob && changedPairs.has(autoJob.pair) && !changes.some(change => change.pair === autoJob.pair && change.refreshOnChange)) {
+    finishAuto('Matching stopped because the reference pick changed.');
+  }
   updatePick(); updatePoints(); updateImages(); updateHistory(); autosave();
 }
 function recordChanges(changes) {
@@ -63,8 +93,16 @@ function stepHistory(forward) {
   const from = forward ? history.redo : history.undo, to = forward ? history.undo : history.redo;
   if (!from.length) return;
   const changes = from.pop(); to.push(changes); applyChanges(changes, forward);
+  const correction = changes.find(change => change.refreshOnChange);
+  if (correction) {
+    const [id] = JSON.parse(correction.pair);
+    if ((autoJob && autoJob.pointId === id) || (pendingRefresh && pendingRefresh.point.id === id)) finishAuto('Matching stopped because a reference correction was undone or redone.');
+    state.suggestionRevisions.set(id, (state.suggestionRevisions.get(id) || 0) + 1);
+    suggestionsFor(id).forEach(({suggestion}) => { suggestion.stale = true; });
+    updateImages(); updatePick();
+  }
   const target = changes.length === 1 ? ` for ${JSON.parse(changes[0].pair).join(' / ')}` : '';
-  status(`${forward ? 'Redid' : 'Undid'} ${changes.length} pick ${changes.length === 1 ? 'change' : 'changes'}${target}.`);
+  status(`${forward ? 'Redid' : 'Undid'} ${changes.length} pick ${changes.length === 1 ? 'change' : 'changes'}${target}.${correction ? ' Remaining suggestions need refresh.' : ''}`);
 }
 
 function snapshot() {
@@ -88,6 +126,7 @@ function download(contents, name, type) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 function clearImages() {
+  stopAuto('Matching stopped because the images changed.'); state.suggestions.clear(); state.suggestionRevisions.clear(); state.suggestionEpochs.clear();
   ++state.generation;
   state.images.forEach(img => URL.revokeObjectURL(img.thumbnailUrl));
   state.images = []; state.image = null;
@@ -130,6 +169,29 @@ function selectPoint(index) {
   state.point = state.points[index]; updatePoints(); updateImages(true);
   openFirstCandidate(); updatePick(); autosave();
 }
+function suggestionsFor(id) {
+  return Array.from(state.suggestions, ([pair, suggestion]) => ({pair, suggestion}))
+    .filter(({pair}) => JSON.parse(pair)[0] === id);
+}
+function updateSuggestionActions() {
+  const items = state.point ? suggestionsFor(state.point.id) : [];
+  const ready = items.filter(({suggestion}) => !suggestion.stale).length;
+  const stale = items.length - ready;
+  el('accept-all-suggestions').disabled = ready === 0;
+  el('accept-all-suggestions').textContent = `Accept all ${ready} ready suggestions for this GCP`;
+  el('refresh-suggestions').disabled = items.length === 0 || !!autoWorker || !!refreshTimer;
+  el('suggestion-count').textContent = items.length ? `${ready} ready${stale ? ` · ${stale} need refresh` : ''} · Includes suggestions hidden by filters` : '';
+}
+function acceptSuggestions(pairs) {
+  const changes = [];
+  for (const pair of pairs) {
+    const suggestion = state.suggestions.get(pair);
+    if (!suggestion || suggestion.stale || state.accepted.has(pair)) continue;
+    changes.push({pair, before: null, after: {x: suggestion.x, y: suggestion.y}, suggestionBefore: {...suggestion}});
+  }
+  recordChanges(changes);
+  if (changes.length) status(`Accepted ${changes.length} ${changes.length === 1 ? 'suggestion' : 'suggestions'}.`);
+}
 function openFirstCandidate() {
   const first = el('image-list').querySelector('.image-thumbnail:not(:disabled)');
   if (first) { selectImage(Number(first.dataset.index)); return; }
@@ -153,7 +215,8 @@ function updateImages(resetScroll = false) {
     const d = estimate.distance;
     const distanceMatches = d === null ? el('unknown').checked || !state.point : d <= radius;
     const picked = state.point && state.accepted.has(JSON.stringify([state.point.id, img.file.name]));
-    const pickMatches = (!el('picked-only').checked || picked) && (!el('hide-picked').checked || !picked);
+    const suggested = state.point && state.suggestions.has(JSON.stringify([state.point.id, img.file.name]));
+    const pickMatches = (!el('picked-only').checked || picked) && (!el('hide-picked').checked || !picked) && (!el('suggested-only').checked || suggested);
     return distanceMatches && pickMatches;
   });
   const grid = el('image-list');
@@ -163,18 +226,22 @@ function updateImages(resetScroll = false) {
   const pendingCrops = new Map();
   visible.forEach(({img, estimate}) => {
     const d = estimate.distance;
-    const pick = state.point && state.accepted.get(JSON.stringify([state.point.id, img.file.name]));
-    const picked = !!pick;
+    const pair = state.point && JSON.stringify([state.point.id, img.file.name]);
+    const accepted = state.accepted.get(pair), suggestion = state.suggestions.get(pair);
+    const pick = accepted || suggestion;
+    const picked = !!accepted;
     const distanceLabel = img.missing ? 'Image not loaded' : (d === null ? estimate.label : `${Math.round(d)} m · ${estimate.label}`);
     const button = document.createElement('button');
     button.type = 'button'; button.className = 'image-thumbnail';
     if (img.missing) button.disabled = true; else button.dataset.index = String(state.images.indexOf(img));
     if (picked) button.classList.add('has-pick');
+    else if (suggestion) button.classList.add('has-suggestion');
+    if (suggestion && suggestion.stale) button.classList.add('stale-suggestion');
     button.setAttribute('aria-pressed', String(img === state.image));
-    button.setAttribute('aria-label', `${img.file.name}, ${distanceLabel}${picked ? ', accepted pick' : ''}`);
+    button.setAttribute('aria-label', `${img.file.name}, ${distanceLabel}${picked ? ', accepted pick' : suggestion ? suggestion.stale ? ', suggestion needs refresh' : ', unreviewed suggestion' : ''}`);
     button.title = `${img.file.name} — ${distanceLabel}${picked ? ' · Pick accepted' : ''}`;
     const preview = document.createElement('span'); preview.className = 'thumbnail-preview';
-    if (picked) {
+    if (pick) {
       const canvas = document.createElement('canvas'); canvas.width = 160; canvas.height = 160; canvas.hidden = true;
       const message = document.createElement('span'); message.className = 'thumbnail-placeholder'; message.textContent = img.missing ? 'Reselect image to review' : 'Loading pick…';
       const crosshair = document.createElement('span'); crosshair.className = 'thumbnail-crosshair'; crosshair.textContent = '+'; crosshair.hidden = true;
@@ -186,10 +253,20 @@ function updateImages(resetScroll = false) {
       preview.appendChild(photo);
     }
     const name = document.createElement('span'); name.className = 'thumbnail-name'; name.textContent = img.file.name;
-    const info = document.createElement('span'); info.className = 'thumbnail-info'; info.textContent = `${distanceLabel}${picked ? ' · Pick accepted' : ''}`;
-    button.append(preview, name, info); fragment.appendChild(button);
+    const info = document.createElement('span'); info.className = 'thumbnail-info'; info.textContent = `${distanceLabel}${picked ? ' · Pick accepted' : suggestion ? suggestion.stale ? ' · Needs refresh' : ' · Review suggestion' : ''}`;
+    button.append(preview, name, info);
+    const card = document.createElement('div'); card.className = 'image-card'; card.appendChild(button);
+    if (suggestion && !picked) {
+      const accept = document.createElement('button'); accept.type = 'button'; accept.className = 'thumbnail-accept';
+      accept.textContent = 'Accept'; accept.disabled = !!suggestion.stale;
+      accept.setAttribute('aria-label', `Accept suggestion for ${img.file.name}`);
+      accept.title = suggestion.stale ? 'Refresh or correct this suggestion before accepting it' : 'Accept this suggestion';
+      accept.dataset.pair = pair; card.appendChild(accept);
+    }
+    fragment.appendChild(card);
   });
   grid.replaceChildren(fragment);
+  updateSuggestionActions();
   if ('IntersectionObserver' in window) {
     const observer = new IntersectionObserver(entries => entries.forEach(entry => {
       if (!entry.isIntersecting) return;
@@ -218,8 +295,11 @@ function selectImage(index) {
 }
 function updatePick() {
   const accepted = state.accepted.get(key());
-  const pick = accepted;
-  el('pick-info').textContent = pick ? `Accepted: ${pick.x.toFixed(2)}, ${pick.y.toFixed(2)} pixels` : 'No pick for this point and image';
+  const suggestion = !accepted && state.suggestions.get(key());
+  const pick = accepted || suggestion;
+  el('pick-info').textContent = pick ? `${accepted ? 'Accepted' : suggestion.stale ? 'Suggestion needs refresh' : 'Unreviewed suggestion'}: ${pick.x.toFixed(2)}, ${pick.y.toFixed(2)} pixels` : 'No pick for this point and image';
+  el('accept-suggestion').disabled = !suggestion || !!suggestion.stale; el('reject-suggestion').disabled = !suggestion;
+  el('crosshair').classList.toggle('suggestion', !!suggestion);
   el('remove').disabled = !accepted;
   el('crosshair').style.display = pick ? 'block' : 'none';
   if (pick && el('image').naturalWidth) {
@@ -257,6 +337,7 @@ el('gcp-file').addEventListener('change', async event => {
     const parsed = parsePoints(source);
     if (autosaveBlocked && !window.confirm('A previous session could not be restored. Loading this GCP file may replace it. Continue?')) return;
     autosaveBlocked = false;
+    stopAuto('Matching stopped because the GCP file changed.'); state.suggestions.clear(); state.suggestionRevisions.clear(); state.suggestionEpochs.clear();
     state.source = source; state.crs = parsed.crs; state.points = parsed.points; state.accepted.clear(); state.point = state.points[0]; clearHistory();
     selectPoint(0);
     map.fitBounds(L.latLngBounds(state.points.map(p => [p.lat, p.lon])), {padding: [20, 20], maxZoom: 18});
@@ -279,13 +360,14 @@ el('images').addEventListener('change', async event => {
     names.add(nameKey);
   }
   const generation = ++state.generation;
+  stopAuto('Matching stopped because the images changed.'); state.suggestions.clear(); state.suggestionRevisions.clear(); state.suggestionEpochs.clear();
   state.images.forEach(img => URL.revokeObjectURL(img.thumbnailUrl));
   state.image = null; state.images = [];
   if (state.objectUrl) URL.revokeObjectURL(state.objectUrl); state.objectUrl = null;
   el('image').removeAttribute('src'); el('image-title').textContent = 'Select an image'; updatePick(); updateImages();
   for (const file of files) {
     if (generation !== state.generation) return;
-    let gps = null, orientation = 1, camera = null;
+    let gps = null, orientation = 1, camera = null, heading = null;
     try {
       let data;
       try { data = await exifr.parse(file, {gps: true, tiff: true, exif: true, xmp: true, translateValues: false}); }
@@ -293,10 +375,11 @@ el('images').addEventListener('change', async event => {
       if (data && Number.isFinite(data.latitude) && Number.isFinite(data.longitude) && Math.abs(data.latitude) <= 90 && Math.abs(data.longitude) <= 180) gps = {lat: data.latitude, lon: data.longitude};
       if (data && data.Orientation) orientation = data.Orientation;
       camera = cameraMetadata(data);
+      heading = imageHeading(data);
     } catch (_) { /* Keep images with missing or unreadable metadata available. */ }
     if (generation !== state.generation) return;
     state.inventory.set(file.name.toLowerCase(), {name: file.name, size: file.size, lastModified: file.lastModified});
-    state.images.push({file, gps, orientation, camera, thumbnailUrl: URL.createObjectURL(file)});
+    state.images.push({file, gps, orientation, camera, heading, thumbnailUrl: URL.createObjectURL(file)});
     status(`Reading image metadata: ${state.images.length} / ${files.length}`);
   }
   updateImages();
@@ -350,8 +433,13 @@ el('new-session').addEventListener('click', () => {
 });
 el('points').addEventListener('change', e => selectPoint(Number(e.target.value)));
 el('image-list').addEventListener('click', event => {
+  const accept = event.target.closest('.thumbnail-accept');
+  if (accept) { acceptSuggestions([accept.dataset.pair]); return; }
   const button = event.target.closest('.image-thumbnail');
   if (button) selectImage(Number(button.dataset.index));
+});
+el('accept-all-suggestions').addEventListener('click', () => {
+  if (state.point) acceptSuggestions(suggestionsFor(state.point.id).map(item => item.pair));
 });
 el('undo').addEventListener('click', () => stepHistory(false));
 el('redo').addEventListener('click', () => stepHistory(true));
@@ -408,8 +496,9 @@ function refreshFilters(resetScroll = false) {
 }
 el('radius').addEventListener('input', () => refreshFilters()); el('unknown').addEventListener('change', () => refreshFilters());
 el('ranking').addEventListener('change', () => refreshFilters(true));
-el('picked-only').addEventListener('change', () => { if (el('picked-only').checked) el('hide-picked').checked = false; refreshFilters(true); });
-el('hide-picked').addEventListener('change', () => { if (el('hide-picked').checked) el('picked-only').checked = false; refreshFilters(true); });
+el('picked-only').addEventListener('change', () => { if (el('picked-only').checked) { el('hide-picked').checked = false; el('suggested-only').checked = false; } refreshFilters(true); });
+el('hide-picked').addEventListener('change', () => { if (el('hide-picked').checked) { el('picked-only').checked = false; el('suggested-only').checked = false; } refreshFilters(true); });
+el('suggested-only').addEventListener('change', () => { if (el('suggested-only').checked) { el('picked-only').checked = false; el('hide-picked').checked = false; } refreshFilters(true); });
 el('thumbnail-size').addEventListener('input', event => {
   el('image-list').style.setProperty('--thumbnail-size', `${event.target.value}px`);
   el('thumbnail-size-value').textContent = `${event.target.value} px`;
@@ -469,11 +558,154 @@ el('image').addEventListener('click', event => {
   if (state.image.orientation !== 1 && state.image.orientation !== 'Horizontal (normal)') { status('This image has a rotated EXIF orientation. Picking is disabled to avoid exporting incorrect pixel coordinates.'); return; }
   const rect = event.currentTarget.getBoundingClientRect();
   const pick = {x: (event.clientX - rect.left) / rect.width * event.currentTarget.naturalWidth, y: (event.clientY - rect.top) / rect.height * event.currentTarget.naturalHeight};
-  const pair = key(), before = state.accepted.get(pair) || null;
+  const pair = key(), before = state.accepted.get(pair) || null, suggestion = state.suggestions.get(pair);
+  const changed = !before || before.x !== pick.x || before.y !== pick.y;
+  const refresh = changed && !!(before || suggestion) && el('auto-refresh').checked && hasRefreshTargets(state.point.id, pair);
   el('image-scroll').focus({preventScroll: true});
-  recordChanges([{pair, before, after: pick}]);
+  recordChanges([{pair, before, after: pick, suggestionBefore: suggestion ? {...suggestion} : null, refreshOnChange: refresh}]);
+  if (refresh) queueRefresh(state.point, state.image);
 });
 el('remove').addEventListener('click', removeCurrentPick);
+function stopAuto(message, preserveQueue = false) {
+  if (refreshTimer) clearTimeout(refreshTimer);
+  refreshTimer = null; pendingRefresh = null;
+  if (autoWorker) autoWorker.terminate();
+  autoWorker = null; autoJob = null;
+  if (!preserveQueue) queuedRefreshes.clear();
+  el('auto-start').disabled = false; el('auto-skip').disabled = true; el('auto-cancel').disabled = true;
+  if (message) el('auto-status').textContent = message;
+  updateSuggestionActions();
+}
+function finishAuto(message) {
+  stopAuto(message, true);
+  const next = queuedRefreshes.entries().next();
+  if (!next.done) { const [id, request] = next.value; queuedRefreshes.delete(id); queueRefresh(request.point, request.reference); }
+}
+el('auto-cancel').addEventListener('click', () => stopAuto('Matching and queued refreshes cancelled. Suggestions that need a refresh remain marked.'));
+function selectedReference() {
+  const model = el('auto-model').files[0], reference = state.image, point = state.point, pair = key(), pick = state.accepted.get(pair);
+  if (!model || !reference || !point || !pick) { el('auto-status').textContent = 'Select a model and open an image with an accepted pick for the selected GCP.'; return; }
+  if (reference.orientation !== 1 && reference.orientation !== 'Horizontal (normal)') { el('auto-status').textContent = 'The reference image has a rotated EXIF orientation.'; return; }
+  return {model, reference, point, pair, pick: {...pick}};
+}
+function hasRefreshTargets(id, excludePair) {
+  if (suggestionsFor(id).some(item => item.pair !== excludePair)) return true;
+  if (autoJob && autoJob.pointId === id && autoJob.remaining.size) return true;
+  if (pendingRefresh && pendingRefresh.point.id === id && pendingRefresh.names.size) return true;
+  return queuedRefreshes.has(id);
+}
+function queueRefresh(point, reference) {
+  const pair = JSON.stringify([point.id, reference.file.name]), pick = state.accepted.get(pair);
+  const names = new Set(suggestionsFor(point.id).map(item => JSON.parse(item.pair)[1]));
+  if (autoJob && autoJob.pointId === point.id) autoJob.remaining.forEach(name => {
+    const target = JSON.stringify([point.id, name]);
+    if ((state.suggestionEpochs.get(target) || 0) === autoJob.epochs.get(target)) names.add(name);
+  });
+  if (pendingRefresh && pendingRefresh.point.id === point.id) pendingRefresh.names.forEach(name => names.add(name));
+  names.delete(reference.file.name);
+  if (!pick || !names.size) return;
+  const anotherSearch = (autoJob && autoJob.pointId !== point.id) || (pendingRefresh && pendingRefresh.point.id !== point.id);
+  if (!anotherSearch) stopAuto('', true);
+  const revision = (state.suggestionRevisions.get(point.id) || 0) + 1;
+  state.suggestionRevisions.set(point.id, revision);
+  suggestionsFor(point.id).forEach(({suggestion}) => { suggestion.stale = true; });
+  const model = el('auto-model').files[0];
+  if (!model) {
+    el('auto-status').textContent = 'Select the model and refresh the remaining suggestions; they cannot be accepted until refreshed.';
+    updateImages(); updatePick(); return;
+  }
+  if (anotherSearch) {
+    queuedRefreshes.set(point.id, {point, reference});
+    el('auto-status').textContent = `Refresh for ${point.id} queued after the current search.`;
+    updateImages(); updatePick(); return;
+  }
+  pendingRefresh = {point, reference, pair, pick: {...pick}, names, model, revision, source: state.source, generation: state.generation};
+  el('auto-start').disabled = true; el('auto-cancel').disabled = false;
+  el('auto-status').textContent = `Refreshing suggestions for ${point.id} from the corrected pick…`;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    const refresh = pendingRefresh; pendingRefresh = null;
+    if (!refresh || state.generation !== refresh.generation || state.source !== refresh.source || JSON.stringify(state.accepted.get(refresh.pair)) !== JSON.stringify(refresh.pick)) {
+      finishAuto('Refresh stopped because the reference or image set changed.'); return;
+    }
+    const candidates = rankCandidates(refresh.point, state.images.filter(image => refresh.names.has(image.file.name)), el('ranking').value)
+      .map(({img}) => img).filter(image => !state.accepted.has(JSON.stringify([refresh.point.id, image.file.name])));
+    if (!candidates.length) { finishAuto('No remaining images need a refreshed suggestion.'); return; }
+    startMatching(refresh, candidates, true);
+  }, 500);
+  updateImages(); updatePick();
+}
+function startMatching(selection, images, refreshing = false, options = {}) {
+  const {model, reference, point, pair, pick} = selection;
+  const thorough = options.thorough === undefined ? el('auto-thorough').checked : options.thorough;
+  const preference = options.preference === undefined ? el('auto-device').value : options.preference;
+  const startTurns = options.startTurns || new Map();
+  const candidates = images.map(image => ({name: image.file.name, file: image.file, heading: image.heading, startTurn: startTurns.get(image.file.name) || 0}));
+  if (!candidates.length) { stopAuto('No unpicked, supported images are available.'); return; }
+  const generation = state.generation, source = state.source, expected = JSON.stringify(pick);
+  const revision = state.suggestionRevisions.get(point.id) || 0;
+  const epochs = options.epochs || new Map(candidates.map(item => { const target = JSON.stringify([point.id, item.name]); return [target, state.suggestionEpochs.get(target) || 0]; }));
+  const worker = new Worker('/plugins/gcp-picker/build/auto-worker.js'); autoWorker = worker;
+  autoJob = {worker, pair, pointId: point.id, remaining: new Set(candidates.map(item => item.name)), selection, images, refreshing, thorough, preference, generation, source, expected, revision, epochs, current: null};
+  el('auto-backend').textContent = 'Choosing processing device…';
+  el('auto-status').textContent = `${refreshing ? 'Refreshing' : 'Starting matching'} for ${point.id}…`;
+  el('auto-start').disabled = true; el('auto-cancel').disabled = false;
+  updateSuggestionActions();
+  worker.onmessage = event => {
+    if (worker !== autoWorker) return;
+    if (state.generation !== generation || state.source !== source) { stopAuto('Matching stopped because the image set changed.'); return; }
+    if (JSON.stringify(state.accepted.get(pair)) !== expected || (state.suggestionRevisions.get(point.id) || 0) !== revision) { finishAuto('Matching stopped because the reference pick changed.'); return; }
+    const result = event.data;
+    if (result.type === 'backend') el('auto-backend').textContent = result.text;
+    else if (result.type === 'progress' || result.type === 'warning' || result.type === 'verification') el('auto-status').textContent = `${refreshing ? 'Refreshing · ' : ''}${result.text}${queuedRefreshes.size ? ` · ${queuedRefreshes.size} refresh(es) queued` : ''}`;
+    else if (result.type === 'candidate-start') { autoJob.current = null; el('auto-skip').disabled = true; }
+    else if (result.type === 'orientation') { autoJob.current = {name: result.name, turn: result.turn, total: result.total}; el('auto-skip').disabled = false; }
+    else if (result.type === 'candidate-complete') { autoJob.remaining.delete(result.name); autoJob.current = null; el('auto-skip').disabled = true; }
+    else if (result.type === 'suggestion') {
+      if (autoJob.current && autoJob.current.name === result.name) { autoJob.current = null; el('auto-skip').disabled = true; }
+      const target = JSON.stringify([point.id, result.name]);
+      if (!state.accepted.has(target) && (state.suggestionEpochs.get(target) || 0) === epochs.get(target)) state.suggestions.set(target, {x: result.x, y: result.y, revision, stale: false, referencePair: pair, referencePick: expected});
+      updateImages(); updatePick();
+    } else if (result.type === 'error') finishAuto(`Matching failed: ${result.text}`);
+    else if (result.type === 'done') finishAuto(`${refreshing ? 'Refresh finished' : 'Finished'}: ${result.found} suggestions; ${result.skipped} images skipped.${result.lastSkip ? ` Last skip: ${result.lastSkip}.` : ''} Review each suggestion.`);
+  };
+  worker.onerror = event => { if (worker === autoWorker) finishAuto(`Matching failed: ${event.message || 'worker unavailable'}`); };
+  worker.postMessage({model, reference: reference.file, referenceHeading: reference.heading, thorough, preference, pick: {...pick}, candidates});
+}
+el('auto-skip').addEventListener('click', () => {
+  const job = autoJob, current = job && job.current;
+  if (!job || !current || !job.remaining.has(current.name)) return;
+  if (state.generation !== job.generation || state.source !== job.source || JSON.stringify(state.accepted.get(job.pair)) !== job.expected || (state.suggestionRevisions.get(job.pointId) || 0) !== job.revision) {
+    finishAuto('Matching stopped because the reference or image set changed.'); return;
+  }
+  const remaining = new Set(job.remaining), startTurns = new Map();
+  if (current.turn + 1 < current.total) startTurns.set(current.name, current.turn + 1);
+  else remaining.delete(current.name);
+  const images = job.images.filter(image => {
+    const target = JSON.stringify([job.pointId, image.file.name]);
+    return remaining.has(image.file.name) && !state.accepted.has(target) && (state.suggestionEpochs.get(target) || 0) === job.epochs.get(target);
+  });
+  const note = `Skipped orientation ${current.turn + 1} of ${current.total} for ${current.name}. Review skipped orientations manually if needed.`;
+  stopAuto('', true); el('auto-skip-note').textContent = note;
+  if (!images.length) { finishAuto('No remaining orientations or images to process.'); return; }
+  startMatching(job.selection, images, job.refreshing, {thorough: job.thorough, preference: job.preference, startTurns, epochs: job.epochs});
+});
+el('auto-start').addEventListener('click', () => {
+  if (autoWorker || refreshTimer) return;
+  const selected = selectedReference(); if (!selected) return;
+  const {reference, point} = selected;
+  const candidates = Array.from(el('image-list').querySelectorAll('.image-thumbnail:not(:disabled)'))
+    .map(button => state.images[Number(button.dataset.index)])
+    .filter(image => image !== reference && !state.accepted.has(JSON.stringify([point.id, image.file.name])) && (image.orientation === 1 || image.orientation === 'Horizontal (normal)'));
+  if (!candidates.length) { el('auto-status').textContent = 'No unpicked, supported images are currently shown in the grid.'; return; }
+  el('auto-skip-note').textContent = '';
+  startMatching(selected, candidates);
+});
+el('accept-suggestion').addEventListener('click', () => {
+  acceptSuggestions([key()]);
+});
+el('reject-suggestion').addEventListener('click', () => { const pair = key(); state.suggestionEpochs.set(pair, (state.suggestionEpochs.get(pair) || 0) + 1); state.suggestions.delete(pair); updateImages(); updatePick(); });
+el('refresh-suggestions').addEventListener('click', () => { const selected = selectedReference(); if (selected) queueRefresh(selected.point, selected.reference); });
 el('export').addEventListener('click', () => {
   if (!state.accepted.size) { status('Accept at least one pick before exporting.'); return; }
   download(exportPicks(state.crs, state.points, state.accepted), 'gcp_list.txt', 'text/plain');

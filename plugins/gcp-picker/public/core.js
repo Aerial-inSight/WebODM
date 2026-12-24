@@ -28,6 +28,13 @@ function cameraMetadata(data) {
   return {altitude, focal35, pitch};
 }
 
+function imageHeading(data) {
+  for (const value of [data && data.FlightYawDegree, data && data.GimbalYawDegree]) {
+    if (value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value))) return Number(value);
+  }
+  return null;
+}
+
 function candidateEstimate(point, image) {
   if (!point || !image.gps) return {distance: null, group: 3, label: point ? 'GPS unavailable' : 'Select a GCP'};
   const d = distance(point, image.gps);
@@ -112,4 +119,90 @@ function parseSession(value) {
   }
   return {source: value.source, crs, points, accepted, images, selectedPoint: typeof value.selectedPoint === 'string' ? value.selectedPoint : null, selectedImage: typeof value.selectedImage === 'string' ? value.selectedImage : null};
 }
-module.exports = {distance, reviewCropGeometry, cameraMetadata, candidateEstimate, rankCandidates, parsePoints, exportPicks, parseObservations, parseSession};
+
+// A profile identifies a particular surveyed location, not merely a target
+// style. Refuse automatic reuse if the coordinate system or location changes.
+function compareProfile(profile, crs, points) {
+  if (!profile || profile.version !== 1 || typeof profile.source !== 'string' || !Array.isArray(profile.references)) throw new Error('Invalid or unsupported reference profile.');
+  const old = parsePoints(profile.source);
+  const sameCrs = old.crs.replace(/\s+/g, ' ') === crs.replace(/\s+/g, ' ');
+  const oldPoints = new Map(old.points.map(point => [point.id, point]));
+  const statuses = new Map(points.map(point => {
+    const previous = oldPoints.get(point.id);
+    return [point.id, !previous ? 'new' : !sameCrs ? 'crs-changed' : ['x', 'y', 'z'].some(k => Number(point[k]) !== Number(previous[k])) ? 'moved' : 'unchanged'];
+  }));
+  return {statuses, missing: old.points.filter(point => !statuses.has(point.id)).map(point => point.id), sameCrs};
+}
+
+function matchCrop(width, height, point, size = 1024) {
+  if (![width, height, point && point.x, point && point.y, size].every(Number.isFinite) || width < size || height < size || size <= 0 || point.x < 0 || point.y < 0 || point.x >= width || point.y >= height) return null;
+  const x = Math.max(0, Math.min(width - size, point.x - size / 2));
+  const y = Math.max(0, Math.min(height - size, point.y - size / 2));
+  return {x, y, size, pointX: point.x - x, pointY: point.y - y};
+}
+
+function rotationGeometry(width, height, degrees) {
+  const radians = degrees * Math.PI / 180, cos = Math.cos(radians), sin = Math.sin(radians);
+  return {width: Math.abs(width * cos) + Math.abs(height * sin), height: Math.abs(width * sin) + Math.abs(height * cos), sourceWidth: width, sourceHeight: height, cos, sin};
+}
+
+function inverseRotation(geometry, x, y) {
+  const dx = x - geometry.width / 2, dy = y - geometry.height / 2;
+  return {x: geometry.cos * dx + geometry.sin * dy + geometry.sourceWidth / 2, y: -geometry.sin * dx + geometry.cos * dy + geometry.sourceHeight / 2};
+}
+
+function rotationCandidates(reference, candidate, thorough) {
+  const angles = [], add = n => { const angle = ((Math.round(n * 10) / 10) % 360 + 360) % 360; if (!angles.some(x => Math.abs(x - angle) < 1 || Math.abs(x - angle) > 359)) angles.push(angle); };
+  if (Number.isFinite(reference) && Number.isFinite(candidate)) {
+    const delta = candidate - reference;
+    add(delta); add(-delta); add(delta + 180); add(-delta + 180);
+  }
+  add(0); add(180);
+  if (thorough) for (let angle = 15; angle < 360; angle += 15) add(angle);
+  return angles;
+}
+
+// Fit a local affine transform using consensus rather than trusting individual
+// neural-network correspondences. An unsupported location must be skipped.
+function projectMatches(from, to, point, width, height, radius = 120) {
+  if (!Array.isArray(from) || !Array.isArray(to) || from.length !== to.length || from.length < 6) return null;
+  const valid = from.map((p, i) => ({p, q: to[i]})).filter(({p, q}) =>
+    Array.isArray(p) && Array.isArray(q) && [...p, ...q].every(Number.isFinite));
+  if (valid.length < 6) return null;
+  function fit(a, b, c) {
+    const det = (b.p[0] - a.p[0]) * (c.p[1] - a.p[1]) - (c.p[0] - a.p[0]) * (b.p[1] - a.p[1]);
+    if (Math.abs(det) < 4) return null;
+    return p => {
+      const u = ((p[0] - a.p[0]) * (c.p[1] - a.p[1]) - (p[1] - a.p[1]) * (c.p[0] - a.p[0])) / det;
+      const v = ((b.p[0] - a.p[0]) * (p[1] - a.p[1]) - (b.p[1] - a.p[1]) * (p[0] - a.p[0])) / det;
+      return [a.q[0] + u * (b.q[0] - a.q[0]) + v * (c.q[0] - a.q[0]), a.q[1] + u * (b.q[1] - a.q[1]) + v * (c.q[1] - a.q[1])];
+    };
+  }
+  let seed = 9173, best = null;
+  const random = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % valid.length; };
+  for (let i = 0; i < 350; i++) {
+    const f = fit(valid[random()], valid[random()], valid[random()]); if (!f) continue;
+    const inliers = valid.filter(({p, q}) => { const out = f(p); return Math.hypot(out[0] - q[0], out[1] - q[1]) <= 3; });
+    if (!best || inliers.length > best.length) best = inliers;
+  }
+  if (!best || best.length < 8 || best.length / valid.length < 0.2) return null;
+  const local = best.filter(({p}) => Math.hypot(p[0] - point[0], p[1] - point[1]) <= radius);
+  if (local.length < 6) return null;
+  // Fit least-squares affine map on local inliers with a centered covariance.
+  const mean = axis => local.reduce((sum, v) => sum + v[axis][0], 0) / local.length;
+  const px = mean('p'), qx = mean('q');
+  const py = local.reduce((sum, v) => sum + v.p[1], 0) / local.length;
+  const qy = local.reduce((sum, v) => sum + v.q[1], 0) / local.length;
+  let xx = 0, xy = 0, yy = 0, ux = 0, uy = 0, vx = 0, vy = 0;
+  for (const {p, q} of local) { const x = p[0] - px, y = p[1] - py, u = q[0] - qx, v = q[1] - qy; xx += x*x; xy += x*y; yy += y*y; ux += u*x; uy += u*y; vx += v*x; vy += v*y; }
+  const det = xx*yy - xy*xy; if (det < 100) return null;
+  const a = (ux*yy - uy*xy)/det, b = (uy*xx - ux*xy)/det, c = (vx*yy - vy*xy)/det, d = (vy*xx - vx*xy)/det;
+  const x = qx + a*(point[0]-px) + b*(point[1]-py), y = qy + c*(point[0]-px) + d*(point[1]-py);
+  const scale = a*d-b*c;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || scale < 0.25 || scale > 4 || x < 0 || y < 0 || x >= width || y >= height) return null;
+  // Avoid extrapolating far beyond the support of the local matches.
+  if (Math.hypot(point[0]-px, point[1]-py) > radius * 0.65) return null;
+  return {x, y, inliers: local.length};
+}
+
+module.exports = {distance, reviewCropGeometry, cameraMetadata, imageHeading, candidateEstimate, rankCandidates, parsePoints, exportPicks, parseObservations, parseSession, compareProfile, matchCrop, rotationGeometry, inverseRotation, rotationCandidates, projectMatches};
