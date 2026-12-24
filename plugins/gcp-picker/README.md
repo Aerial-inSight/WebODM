@@ -32,10 +32,12 @@ slider adjusts the grid without affecting image coordinates.
 GCPs with accepted picks are green on the map; a red outline marks the selected
 GCP. Removing the last accepted pick returns its marker to blue.
 
-The pick review panel shows a tightly zoomed 32-by-32 source-pixel crop centered on each observation for the
-selected GCP. Select a crop to open its image, even if the thumbnail grid is
-filtered. Reselect missing source images after reopening a session; picks for
-unloaded images are listed without crops. Undo and redo cover the last 100 pick
+For the selected GCP, picked thumbnails show a tightly zoomed 32-by-32
+source-pixel crop centered on the observation. Select "Show only images with
+picks" to review these crops in the grid. Reselect missing source images after
+reopening a session; unloaded picked images appear as unavailable placeholders
+in the picked-only view. The distance and missing-GPS filters still apply. Undo
+and redo cover the last 100 pick
 edits, removals, or imports across GCPs (an import is one operation). Use the
 buttons or Ctrl+Z / Ctrl+Y (Cmd+Z / Cmd+Shift+Z on macOS). History is kept only
 while the picker is open and resets on reopening or replacing a session; the

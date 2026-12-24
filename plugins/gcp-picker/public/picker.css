@@ -18,7 +18,13 @@
 .gcp-picker .image-thumbnail[aria-pressed="true"] { border-color: #1765a3; box-shadow: 0 0 0 1px #1765a3; }
 .gcp-picker .image-thumbnail.has-pick { border-color: #16803c; }
 .gcp-picker .image-thumbnail.has-pick[aria-pressed="true"] { box-shadow: 0 0 0 2px #1765a3; }
-.gcp-picker .image-thumbnail img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: #eee; }
+.gcp-picker .thumbnail-preview { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 4 / 3; background: #eee; overflow: hidden; }
+.gcp-picker .image-thumbnail.has-pick .thumbnail-preview { aspect-ratio: 1; }
+.gcp-picker .thumbnail-preview img, .gcp-picker .thumbnail-preview canvas { display: block; width: 100%; height: 100%; object-fit: cover; }
+.gcp-picker .thumbnail-preview [hidden] { display: none; }
+.gcp-picker .thumbnail-placeholder { padding: 5px; text-align: center; font-size: 12px; }
+.gcp-picker .thumbnail-crosshair { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: red; font: bold 24px sans-serif; text-shadow: 1px 1px white, -1px -1px white; pointer-events: none; }
+.gcp-picker .image-thumbnail:disabled { color: #555; cursor: not-allowed; }
 .gcp-picker .thumbnail-name, .gcp-picker .thumbnail-info { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .gcp-picker .thumbnail-info { color: #555; }
 .gcp-picker .thumbnail-info { white-space: normal; line-height: 1.25; }
@@ -30,14 +36,4 @@
 .gcp-picker #image:not([src]) { display: none; }
 .gcp-picker #crosshair { position: absolute; display: none; transform: translate(-50%, -50%); color: red; font: bold 32px sans-serif; text-shadow: 1px 1px white, -1px -1px white; pointer-events: none; }
 .gcp-picker #status { min-height: 2em; margin-top: 10px; }
-.gcp-picker #review-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; max-height: 420px; overflow: auto; padding: 3px; }
-.gcp-picker .review-card { min-width: 0; padding: 4px; text-align: left; border: 2px solid #16803c; background: white; border-radius: 3px; }
-.gcp-picker .review-card[aria-pressed="true"] { box-shadow: 0 0 0 2px #1765a3; }
-.gcp-picker .review-card:disabled { border-color: #aaa; color: #555; cursor: not-allowed; }
-.gcp-picker .review-crop { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 1; background: #eee; overflow: hidden; }
-.gcp-picker .review-crop canvas { width: 100%; height: 100%; object-fit: contain; }
-.gcp-picker .review-crop [hidden] { display: none; }
-.gcp-picker .review-placeholder { text-align: center; padding: 5px; font-size: 12px; }
-.gcp-picker .review-crosshair { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: red; font: bold 32px sans-serif; text-shadow: 1px 1px white, -1px -1px white; pointer-events: none; }
-.gcp-picker .review-name, .gcp-picker .review-coordinates { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
 @media (max-width: 1000px) { .gcp-picker .workspace { grid-template-columns: 1fr; } }
