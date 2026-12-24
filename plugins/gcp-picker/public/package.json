@@ -1,0 +1,8 @@
+{
+  "name": "webodm-gcp-picker",
+  "version": "0.2.3",
+  "private": true,
+  "scripts": {"build": "webpack --mode production", "postinstall": "npm run build"},
+  "dependencies": {"exifr": "^6.3.0", "leaflet": "1.3.1", "proj4": "^2.11.0"},
+  "devDependencies": {"css-loader": "^6.11.0", "style-loader": "^3.3.4", "webpack": "5.89.0", "webpack-cli": "^5.1.4"}
+}

@@ -1,0 +1,43 @@
+.gcp-picker { padding: 15px; }
+.gcp-picker .inputs { display: flex; flex-wrap: wrap; gap: 15px; align-items: end; }
+.gcp-picker .inputs label { display: block; }
+.gcp-picker .workspace { display: grid; grid-template-columns: minmax(340px,1.4fr) minmax(220px,1fr) minmax(360px,2fr); gap: 15px; }
+.gcp-picker .workspace > div { min-width: 0; }
+.gcp-picker #map { height: clamp(420px, 55vh, 650px); }
+.gcp-picker .gcp-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-top: 6px; font-size: 12px; }
+.gcp-picker .legend-dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; border: 2px solid white; margin-left: 5px; }
+.gcp-picker .legend-dot.unpicked { background: #1765a3; }
+.gcp-picker .legend-dot.picked { background: #16803c; }
+.gcp-picker .legend-dot.selected { background: #ddd; border-color: #c32929; }
+.gcp-picker select { width: 100%; margin-top: 8px; }
+.gcp-picker #image-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--thumbnail-size, 100px)), 1fr)); align-content: start; gap: 8px; overflow-y: auto; max-height: 70vh; padding: 3px; }
+.gcp-picker .thumbnail-size-control { display: inline-flex; align-items: center; gap: 5px; }
+.gcp-picker .thumbnail-size-control input { width: 100px; }
+.gcp-picker .shortcut-help { margin-top: 12px; font-size: 12px; }
+.gcp-picker .image-thumbnail { min-width: 0; padding: 3px; text-align: left; border: 2px solid #ccc; border-radius: 3px; background: #fff; }
+.gcp-picker .image-thumbnail[aria-pressed="true"] { border-color: #1765a3; box-shadow: 0 0 0 1px #1765a3; }
+.gcp-picker .image-thumbnail.has-pick { border-color: #16803c; }
+.gcp-picker .image-thumbnail.has-pick[aria-pressed="true"] { box-shadow: 0 0 0 2px #1765a3; }
+.gcp-picker .image-thumbnail img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: #eee; }
+.gcp-picker .thumbnail-name, .gcp-picker .thumbnail-info { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.gcp-picker .thumbnail-info { color: #555; }
+.gcp-picker .thumbnail-info { white-space: normal; line-height: 1.25; }
+.gcp-picker .ranking-help { font-size: 12px; line-height: 1.3; margin: 4px 0 8px; }
+.gcp-picker #image-scroll { overflow: auto; max-width: 100%; max-height: 70vh; touch-action: none; }
+.gcp-picker #image-view { position: relative; width: 100%; }
+.gcp-picker #image { display: block; width: 100%; height: auto; cursor: crosshair; user-select: none; }
+.gcp-picker #image-scroll.dragging #image { cursor: grabbing; }
+.gcp-picker #image:not([src]) { display: none; }
+.gcp-picker #crosshair { position: absolute; display: none; transform: translate(-50%, -50%); color: red; font: bold 32px sans-serif; text-shadow: 1px 1px white, -1px -1px white; pointer-events: none; }
+.gcp-picker #status { min-height: 2em; margin-top: 10px; }
+.gcp-picker #review-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; max-height: 420px; overflow: auto; padding: 3px; }
+.gcp-picker .review-card { min-width: 0; padding: 4px; text-align: left; border: 2px solid #16803c; background: white; border-radius: 3px; }
+.gcp-picker .review-card[aria-pressed="true"] { box-shadow: 0 0 0 2px #1765a3; }
+.gcp-picker .review-card:disabled { border-color: #aaa; color: #555; cursor: not-allowed; }
+.gcp-picker .review-crop { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 1; background: #eee; overflow: hidden; }
+.gcp-picker .review-crop canvas { width: 100%; height: 100%; object-fit: contain; }
+.gcp-picker .review-crop [hidden] { display: none; }
+.gcp-picker .review-placeholder { text-align: center; padding: 5px; font-size: 12px; }
+.gcp-picker .review-crosshair { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: red; font: bold 32px sans-serif; text-shadow: 1px 1px white, -1px -1px white; pointer-events: none; }
+.gcp-picker .review-name, .gcp-picker .review-coordinates { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+@media (max-width: 1000px) { .gcp-picker .workspace { grid-template-columns: 1fr; } }
