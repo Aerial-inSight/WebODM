@@ -14,9 +14,18 @@
 .gcp-picker .thumbnail-size-control { display: inline-flex; align-items: center; gap: 5px; }
 .gcp-picker .thumbnail-size-control input { width: 100px; }
 .gcp-picker .shortcut-help { margin-top: 12px; font-size: 12px; }
-.gcp-picker .image-thumbnail { min-width: 0; padding: 3px; text-align: left; border: 2px solid #ccc; border-radius: 3px; background: #fff; }
+.gcp-picker .image-card { min-width: 0; }
+.gcp-picker .image-thumbnail { display: block; width: 100%; min-width: 0; padding: 3px; text-align: left; border: 2px solid #ccc; border-radius: 3px; background: #fff; }
+.gcp-picker .thumbnail-accept { width: 100%; margin-top: 3px; color: #12632f; }
+.gcp-picker .suggestion-actions { margin: 8px 0; }
+.gcp-picker #suggestion-count { display: block; font-size: 12px; }
 .gcp-picker .image-thumbnail[aria-pressed="true"] { border-color: #1765a3; box-shadow: 0 0 0 1px #1765a3; }
 .gcp-picker .image-thumbnail.has-pick { border-color: #16803c; }
+.gcp-picker .image-thumbnail.has-suggestion { border-color: #d77b00; }
+.gcp-picker .image-thumbnail.stale-suggestion { border-style: dashed; opacity: .8; }
+.gcp-picker .image-thumbnail.has-suggestion .thumbnail-preview { aspect-ratio: 1; }
+.gcp-picker #crosshair.suggestion { color: #d77b00; }
+.gcp-picker .auto-pick { margin: 10px 0; padding: 8px; border: 1px solid #aaa; }
 .gcp-picker .image-thumbnail.has-pick[aria-pressed="true"] { box-shadow: 0 0 0 2px #1765a3; }
 .gcp-picker .thumbnail-preview { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 4 / 3; background: #eee; overflow: hidden; }
 .gcp-picker .image-thumbnail.has-pick .thumbnail-preview { aspect-ratio: 1; }
