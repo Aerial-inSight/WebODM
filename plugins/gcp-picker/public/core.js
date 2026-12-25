@@ -134,6 +134,32 @@ function compareProfile(profile, crs, points) {
   return {statuses, missing: old.points.filter(point => !statuses.has(point.id)).map(point => point.id), sameCrs};
 }
 
+// A site profile contains original pixels and survey coordinates; it is not a
+// trained neural network. Validate its structure before using it for matching.
+function parseSiteProfile(value) {
+  if (!value || value.kind !== 'webodm-gcp-site-profile' || value.version !== 1 || typeof value.source !== 'string' || !Array.isArray(value.images) || !Array.isArray(value.references) || !value.images.length || !value.references.length || value.images.length > 1000 || value.references.length > 3000) throw new Error('Invalid or unsupported site profile.');
+  const {crs, points} = parsePoints(value.source), ids = new Set(points.map(p => p.id)), images = new Map();
+  for (const image of value.images) {
+    if (!image || typeof image.id !== 'string' || !image.id || images.has(image.id) || typeof image.name !== 'string' || !image.name || /[\\/\s]/.test(image.name) || !['image/jpeg', 'image/png'].includes(image.type) || !Number.isSafeInteger(image.size) || image.size <= 0 || image.size > 64 * 1024 * 1024 || !Number.isSafeInteger(image.width) || !Number.isSafeInteger(image.height) || image.width < 1024 || image.height < 1024 || image.width > 50000 || image.height > 50000 || !(image.heading === null || Number.isFinite(image.heading)) || typeof image.data !== 'string') throw new Error('The profile contains invalid image metadata.');
+    const prefix = `data:${image.type};base64,`;
+    if (!image.data.startsWith(prefix)) throw new Error('The profile contains invalid image data.');
+    const encoded = image.data.slice(prefix.length);
+    if (!encoded || encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded) || encoded.length / 4 * 3 - (encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0) !== image.size) throw new Error('The profile contains invalid image data.');
+    images.set(image.id, image);
+  }
+  const references = new Map(), pairs = new Set();
+  for (const ref of value.references) {
+    const image = ref && images.get(ref.imageId);
+    if (!ref || !ids.has(ref.id) || !image || !Number.isFinite(ref.x) || !Number.isFinite(ref.y) || ref.x < 0 || ref.y < 0 || ref.x >= image.width || ref.y >= image.height) throw new Error('The profile contains an invalid reference pick.');
+    const pair = JSON.stringify([ref.id, ref.imageId]);
+    if (pairs.has(pair)) throw new Error('The profile contains duplicate reference picks.');
+    pairs.add(pair);
+    if (!references.has(ref.id)) references.set(ref.id, []);
+    references.get(ref.id).push({id: ref.id, imageId: ref.imageId, x: ref.x, y: ref.y});
+  }
+  return {kind: value.kind, version: 1, source: value.source, crs, points, images, references};
+}
+
 function matchCrop(width, height, point, size = 1024) {
   if (![width, height, point && point.x, point && point.y, size].every(Number.isFinite) || width < size || height < size || size <= 0 || point.x < 0 || point.y < 0 || point.x >= width || point.y >= height) return null;
   const x = Math.max(0, Math.min(width - size, point.x - size / 2));
@@ -205,4 +231,4 @@ function projectMatches(from, to, point, width, height, radius = 120) {
   return {x, y, inliers: local.length};
 }
 
-module.exports = {distance, reviewCropGeometry, cameraMetadata, imageHeading, candidateEstimate, rankCandidates, parsePoints, exportPicks, parseObservations, parseSession, compareProfile, matchCrop, rotationGeometry, inverseRotation, rotationCandidates, projectMatches};
+module.exports = {distance, reviewCropGeometry, cameraMetadata, imageHeading, candidateEstimate, rankCandidates, parsePoints, exportPicks, parseObservations, parseSession, compareProfile, parseSiteProfile, matchCrop, rotationGeometry, inverseRotation, rotationCandidates, projectMatches};

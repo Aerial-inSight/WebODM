@@ -26,6 +26,7 @@
 .gcp-picker .image-thumbnail.has-suggestion .thumbnail-preview { aspect-ratio: 1; }
 .gcp-picker #crosshair.suggestion { color: #d77b00; }
 .gcp-picker .auto-pick { margin: 10px 0; padding: 8px; border: 1px solid #aaa; }
+.gcp-picker .site-profile { margin: 10px 0; padding: 8px; border: 1px solid #aaa; }
 .gcp-picker .image-thumbnail.has-pick[aria-pressed="true"] { box-shadow: 0 0 0 2px #1765a3; }
 .gcp-picker .thumbnail-preview { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 4 / 3; background: #eee; overflow: hidden; }
 .gcp-picker .image-thumbnail.has-pick .thumbnail-preview { aspect-ratio: 1; }

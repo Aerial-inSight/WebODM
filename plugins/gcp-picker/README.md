@@ -88,8 +88,37 @@ operations can also run on the CPU even when WebGPU is active. The processing-de
 selected backend. Choose **CPU only** to compare or troubleshoot. Actual WebGPU
 availability depends on the WebODM window, browser, graphics driver and model.
 This is an experiment, not a trained project-specific detector. It has been
-tested on a small number of image pairs from two surveys. No repeat-survey
-profile is implemented yet.
+tested on a small number of image pairs from two surveys.
+
+### Repeat-survey site profiles
+
+A site profile stores accepted reference picks, their original reference photos,
+and the original GCP file. It reuses the pretrained matcher; it does not train or
+save new neural-network weights. The downloaded JSON file may be large and
+contains photos and surveyed coordinates. Save and handle it accordingly. The
+profile is not automatically updated as you pick: download a new one when you
+want to save changes. The ONNX model is separate and must also be selected.
+
+1. Load the survey GCP file and original photos, then review and accept picks for
+   each GCP. Choose one to three reference photos per point and select **Save
+   site profile from accepted picks**. The selected photo is preferred for the
+   currently selected GCP; otherwise accepted references are used in order.
+2. In a later survey, load its GCP file and photos, load the saved profile, and
+   select the ONNX model. Use **Suggest for selected GCP** or **Suggest for all
+   compatible GCPs**. Search respects the distance and missing-GPS filters;
+   with no distance limit, every eligible photo may be searched for every GCP.
+3. Review, correct, accept or reject suggestions as usual. Existing accepted
+   picks are never overwritten, and suggestions are not exported until accepted.
+
+GCP identifiers, the CRS, and all three survey coordinates must match the saved
+profile. Changed, renamed, or new GCPs are excluded and require a manual pick.
+To update a moved GCP, load the old profile, accept a new reference for the
+moved location, and save a new profile. Unchanged references are retained when
+there are no new accepted examples for them. Remove or replace old profiles as
+appropriate. Reference photos must be JPEG or PNG, have normal EXIF orientation,
+be at least 1024 pixels in each dimension, and be at most 64 MB each. Profiles
+are limited to 512 MB when loaded. The profile remains in memory until the
+picker is closed or another profile is loaded.
 
 Select the compatible `eloftr_outdoor_opt.onnx` model in the model file input.
 The model is not included in the plugin. The test model is the outdoor optimized
@@ -151,6 +180,6 @@ ZIP containing the `gcp-picker` directory and the generated `public/build`
 directory. The sample-based
 tests use `node --test core.test.js` from `public` and require the provided
 files in the repository's ignored `testing/` directory.
-After building, `node --test auto-ui.test.cjs` exercises suggestion controls,
+After building, `node --test auto-ui.test.cjs site-ui.test.cjs` exercises suggestion controls,
 undo, cancellation and refresh races in headless Microsoft Edge. Set
 `GCP_TEST_BROWSER` to a different Chromium-compatible executable if needed.
