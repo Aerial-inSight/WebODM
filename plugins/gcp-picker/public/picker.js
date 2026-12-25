@@ -1,7 +1,7 @@
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import exifr from 'exifr';
-import {cameraMetadata, imageHeading, rankCandidates, reviewCropGeometry, parsePoints, exportPicks, parseObservations, parseSession} from './core';
+import {cameraMetadata, imageHeading, rankCandidates, reviewCropGeometry, parsePoints, exportPicks, parseObservations, parseSession, compareProfile, parseSiteProfile} from './core';
 import './picker.css';
 
 const root = document.getElementById('gcp-picker-root');
@@ -28,6 +28,15 @@ root.innerHTML = `<section class="gcp-picker">
     <span id="auto-backend" role="status"></span> <span id="auto-status" role="status"></span>
     <div id="auto-skip-note" role="status"></div>
   </fieldset>
+  <fieldset class="site-profile"><legend>Repeat-survey site profile</legend>
+    <p>Save reviewed reference photos and picks for this site, then load the profile with a later survey. The profile contains original photos and surveyed coordinates. It stays local and is separate from the pretrained ONNX model. Saving again includes compatible references from a loaded profile.</p>
+    <label>References per GCP <select id="site-reference-count"><option value="1">1 (smaller file)</option><option value="2">Up to 2</option><option value="3">Up to 3</option></select></label>
+    <button id="site-save" type="button">Save site profile from accepted picks</button>
+    <label>Load site profile <input id="site-load" type="file" accept=".json,application/json"></label>
+    <button id="site-run-selected" type="button">Suggest for selected GCP</button> <button id="site-run-all" type="button">Suggest for all compatible GCPs</button>
+    <p>Matching uses the distance and missing-GPS filters above. Blank distance searches all loaded images and can take a long time. Review every suggestion.</p>
+    <div id="site-status" role="status">No site profile loaded.</div>
+  </fieldset>
   <div class="workspace"><div><h3>Control points</h3><div id="map"></div><div class="gcp-legend"><span class="legend-dot unpicked"></span> No accepted picks <span class="legend-dot picked"></span> Has accepted picks <span class="legend-dot selected"></span> Selected outline</div><select id="points" size="10" aria-label="Control points"></select></div>
   <div><h3>Images</h3><label>Rank images <select id="ranking"><option value="coverage">Estimated coverage, then distance</option><option value="distance">Distance only</option></select></label><p class="ranking-help">Coverage is a rough nadir estimate using camera metadata and takeoff-relative altitude, not proof of visibility. All images remain available unless filtered.</p><label><input id="picked-only" type="checkbox"> Show only images with picks for this GCP</label><br><label><input id="hide-picked" type="checkbox"> Hide images already picked for this GCP</label><br><label><input id="suggested-only" type="checkbox"> Show only suggestions for this GCP</label><br><label class="thumbnail-size-control">Thumbnail size <input id="thumbnail-size" type="range" min="80" max="220" step="10" value="100"> <output id="thumbnail-size-value">100 px</output></label><div class="suggestion-actions"><button id="accept-all-suggestions" type="button" disabled>Accept all suggestions for this GCP</button> <button id="refresh-suggestions" type="button" disabled>Refresh suggestions</button><span id="suggestion-count"></span></div><div id="image-count" aria-live="polite"></div><div id="image-list" aria-label="Ranked images"></div></div>
   <div><h3 id="image-title">Select an image</h3><p>Click the target to save or replace its pick. Use the left and right arrow keys to move between shown images. Coordinates are measured in original image pixels.</p>
@@ -39,8 +48,9 @@ root.innerHTML = `<section class="gcp-picker">
     <button id="undo" type="button" disabled>Undo</button> <button id="redo" type="button" disabled>Redo</button></div></div>
   <p class="shortcut-help">Shortcuts: ← / → image · [ / ] GCP · Delete remove pick · G thumbnail grid · Ctrl+Z / Ctrl+Y undo/redo</p><p id="accepted-count"></p></section>`;
 const el = id => document.getElementById(id);
-const state = {source: '', crs: '', points: [], images: [], inventory: new Map(), point: null, image: null, savedImage: null, accepted: new Map(), suggestions: new Map(), suggestionRevisions: new Map(), suggestionEpochs: new Map(), objectUrl: null, generation: 0, zoom: 1};
+const state = {source: '', crs: '', points: [], images: [], inventory: new Map(), point: null, image: null, savedImage: null, accepted: new Map(), suggestions: new Map(), suggestionRevisions: new Map(), suggestionEpochs: new Map(), siteProfile: null, siteProfileSerial: 0, objectUrl: null, generation: 0, zoom: 1};
 let autoWorker = null, autoJob = null, refreshTimer = null, pendingRefresh = null;
+let siteBatch = null, siteLoadGeneration = 0;
 const queuedRefreshes = new Map();
 const map = L.map('map').setView([0, 0], 2);
 const street = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'}).addTo(map);
@@ -66,7 +76,7 @@ function applyChanges(changes, forward) {
     if (!forward && change.suggestionBefore && !value) {
       const [id] = JSON.parse(change.pair), revision = state.suggestionRevisions.get(id) || 0;
       const old = change.suggestionBefore;
-      const referenceChanged = old.referencePair && JSON.stringify(state.accepted.get(old.referencePair)) !== old.referencePick;
+      const referenceChanged = (old.referencePair && JSON.stringify(state.accepted.get(old.referencePair)) !== old.referencePick) || (old.siteProfile && old.siteProfileSerial !== state.siteProfileSerial);
       state.suggestions.set(change.pair, {...old, stale: !!old.stale || (old.revision || 0) !== revision || !!referenceChanged});
     }
   });
@@ -125,6 +135,124 @@ function download(contents, name, type) {
   const link = document.createElement('a'); link.href = url; link.download = name; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+function siteCompatibility(profile = state.siteProfile) {
+  if (!profile || !state.source) return null;
+  return compareProfile({version: 1, source: profile.source, references: []}, state.crs, state.points);
+}
+function updateSiteStatus() {
+  const profile = state.siteProfile;
+  if (!profile) { el('site-status').textContent = 'No site profile loaded.'; return; }
+  if (!state.source) { el('site-status').textContent = `Loaded profile with ${profile.references.size} GCP reference(s). Load a survey GCP file to compare locations.`; return; }
+  const comparison = siteCompatibility(profile), ready = [], changed = [], added = [], noExamples = [];
+  for (const point of state.points) {
+    const kind = comparison.statuses.get(point.id);
+    if (kind === 'unchanged' && profile.references.has(point.id)) ready.push(point.id);
+    else if (kind === 'unchanged') noExamples.push(point.id);
+    else if (kind === 'new') added.push(point.id);
+    else changed.push(point.id);
+  }
+  el('site-status').textContent = `Profile: ${ready.length} compatible GCP(s) with references.`
+    + (changed.length ? ` Changed coordinates or CRS (manual reference required): ${changed.join(', ')}.` : '')
+    + (added.length ? ` New or renamed GCPs (manual reference required): ${added.join(', ')}.` : '')
+    + (noExamples.length ? ` No saved reference: ${noExamples.join(', ')}.` : '')
+    + (comparison.missing.length ? ` Not in this survey: ${comparison.missing.join(', ')}.` : '');
+}
+function fileDataUrl(file, type) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = () => reject(reader.error || new Error('Could not read image.'));
+    reader.readAsDataURL(new Blob([file], {type}));
+  });
+}
+el('site-save').addEventListener('click', async () => {
+  if (!state.source || !state.accepted.size || !state.images.length) { el('site-status').textContent = 'Load the survey GCPs and original images and accept at least one pick before saving a profile.'; return; }
+  const source = state.source, generation = state.generation, inherited = state.siteProfile, comparison = siteCompatibility(inherited), accepted = Array.from(state.accepted, ([pair, pick]) => [pair, {...pick}]);
+  const acceptedSnapshot = JSON.stringify(accepted), loaded = new Map(state.images.map(image => [image.file.name, image]));
+  const perPoint = Number(el('site-reference-count').value), assets = new Map(), references = [], missing = [], preferred = state.image && state.image.file.name;
+  el('site-save').disabled = true;
+  try {
+    for (const point of state.points) {
+      const candidates = accepted.filter(([pair]) => JSON.parse(pair)[0] === point.id);
+      if (state.point === point && preferred) candidates.sort((a, b) => Number(JSON.parse(b[0])[1] === preferred) - Number(JSON.parse(a[0])[1] === preferred));
+      let count = 0;
+      for (const [pair, pick] of candidates) {
+        if (count >= perPoint) break;
+        const image = loaded.get(JSON.parse(pair)[1]);
+        if (!image || (image.orientation !== 1 && image.orientation !== 'Horizontal (normal)') || image.file.size > 64 * 1024 * 1024) continue;
+        const type = image.file.type === 'image/png' || /\.png$/i.test(image.file.name) ? 'image/png' : /\.jpe?g$/i.test(image.file.name) ? 'image/jpeg' : '';
+        if (!type) continue;
+        let asset = assets.get(image.file);
+        if (!asset) {
+          el('site-status').textContent = `Preparing reference photo ${assets.size + 1}: ${image.file.name}…`;
+          let bitmap;
+          try {
+            bitmap = await createImageBitmap(image.file);
+            if (bitmap.width < 1024 || bitmap.height < 1024 || bitmap.width > 50000 || bitmap.height > 50000) continue;
+            asset = {id: `image-${assets.size + 1}`, name: image.file.name, type, size: image.file.size, width: bitmap.width, height: bitmap.height, heading: Number.isFinite(image.heading) ? image.heading : null, data: await fileDataUrl(image.file, type)};
+            assets.set(image.file, asset);
+          } catch (_) { continue; }
+          finally { if (bitmap) bitmap.close(); }
+        }
+        if (pick.x < 0 || pick.y < 0 || pick.x >= asset.width || pick.y >= asset.height) continue;
+        references.push({id: point.id, imageId: asset.id, x: pick.x, y: pick.y}); count++;
+      }
+      if (inherited && comparison && comparison.statuses.get(point.id) === 'unchanged') {
+        for (const reference of inherited.references.get(point.id) || []) {
+          if (count >= perPoint) break;
+          const image = inherited.images.get(reference.imageId);
+          let asset = assets.get(image.file);
+          if (!asset) {
+            el('site-status').textContent = `Preparing saved reference photo ${assets.size + 1}: ${image.name}…`;
+            asset = {id: `image-${assets.size + 1}`, name: image.name, type: image.type, size: image.size, width: image.width, height: image.height, heading: image.heading, data: await fileDataUrl(image.file, image.type)};
+            assets.set(image.file, asset);
+          }
+          if (references.some(item => item.id === point.id && item.imageId === asset.id)) continue;
+          references.push({id: point.id, imageId: asset.id, x: reference.x, y: reference.y}); count++;
+        }
+      }
+      if (!count) missing.push(point.id);
+    }
+    if (state.source !== source || state.generation !== generation || state.siteProfile !== inherited || JSON.stringify(Array.from(state.accepted)) !== acceptedSnapshot) throw new Error('The session or profile changed while preparing the profile. Save it again.');
+    if (!references.length) throw new Error('No accepted picks have a matching, supported loaded image.');
+    const profile = {kind: 'webodm-gcp-site-profile', version: 1, source, images: Array.from(assets.values()), references};
+    parseSiteProfile(profile);
+    if (missing.length && !window.confirm(`The profile has no usable reference for ${missing.length} GCP(s): ${missing.join(', ')}. Save the available references?`)) { updateSiteStatus(); return; }
+    const contents = JSON.stringify(profile);
+    if (new Blob([contents]).size > 512 * 1024 * 1024) throw new Error('The profile exceeds the 512 MB load limit. Select fewer references or smaller photos.');
+    download(contents, 'gcp-site-profile.json', 'application/json');
+    el('site-status').textContent = `Saved ${references.length} reference pick(s) for ${state.points.length - missing.length} GCP(s). The downloaded file contains original photos and coordinates.`;
+  } catch (error) { el('site-status').textContent = `Could not save site profile: ${error.message}`; }
+  finally { el('site-save').disabled = false; }
+});
+el('site-load').addEventListener('change', async event => {
+  const file = event.target.files[0]; if (!file) return;
+  const loadGeneration = ++siteLoadGeneration;
+  try {
+    if (file.size > 512 * 1024 * 1024) throw new Error('Profile exceeds the 512 MB limit.');
+    const profile = parseSiteProfile(JSON.parse(await file.text()));
+    let index = 0;
+    for (const image of profile.images.values()) {
+      el('site-status').textContent = `Validating profile photo ${++index} of ${profile.images.size}…`;
+      const encoded = image.data.slice(image.data.indexOf(',') + 1), binary = atob(encoded), bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const original = new File([bytes], image.name, {type: image.type});
+      let bitmap;
+      try {
+        bitmap = await createImageBitmap(original);
+        if (bitmap.width !== image.width || bitmap.height !== image.height) throw new Error(`Image dimensions do not match for ${image.name}.`);
+        const metadata = await exifr.parse(original, {tiff: true, exif: true, xmp: true, translateValues: false}).catch(() => null);
+        if (metadata && metadata.Orientation && metadata.Orientation !== 1) throw new Error(`Reference image ${image.name} has an unsupported EXIF rotation.`);
+        image.file = original; image.orientation = 1; image.heading = imageHeading(metadata) ?? image.heading;
+        delete image.data;
+      } finally { if (bitmap) bitmap.close(); }
+    }
+    if (loadGeneration !== siteLoadGeneration) return;
+    stopAuto('Matching stopped because the site profile changed.');
+    state.suggestions.forEach(suggestion => { if (suggestion.siteProfile) suggestion.stale = true; });
+    state.siteProfile = profile; state.siteProfileSerial++;
+    updateSiteStatus(); updateImages(); updatePick();
+  } catch (error) { if (loadGeneration === siteLoadGeneration) el('site-status').textContent = `Could not load site profile: ${error.message}${state.siteProfile ? ' The previous profile is still loaded.' : ''}`; }
+  finally { if (loadGeneration === siteLoadGeneration) event.target.value = ''; }
+});
 function clearImages() {
   stopAuto('Matching stopped because the images changed.'); state.suggestions.clear(); state.suggestionRevisions.clear(); state.suggestionEpochs.clear();
   ++state.generation;
@@ -143,6 +271,7 @@ function restoreSession(value) {
   state.point = state.points.find(point => point.id === restored.selectedPoint) || state.points[0];
   updatePoints(); updateImages(true); updatePick();
   map.fitBounds(L.latLngBounds(state.points.map(p => [p.lat, p.lon])), {padding: [20, 20], maxZoom: 18});
+  updateSiteStatus();
   el('gcp-status').textContent = `Restored ${state.points.length} control points and ${state.accepted.size} picks. Reselect the original images; picks for missing images are retained.`;
 }
 
@@ -342,6 +471,7 @@ el('gcp-file').addEventListener('change', async event => {
     selectPoint(0);
     map.fitBounds(L.latLngBounds(state.points.map(p => [p.lat, p.lon])), {padding: [20, 20], maxZoom: 18});
     el('gcp-status').textContent = `Loaded ${state.points.length} control points. Source X, Y and Z values will be preserved.`;
+    updateSiteStatus();
     autosave();
   } catch (error) { el('gcp-status').textContent = `Could not load GCP file: ${error.message}`; }
 });
@@ -429,6 +559,7 @@ el('new-session').addEventListener('click', () => {
   state.inventory.clear(); state.accepted.clear(); autosaveBlocked = false; clearHistory();
   el('gcp-file').value = ''; el('gcp-status').textContent = ''; status('');
   updatePoints(); updateImages(true); updatePick();
+  updateSiteStatus();
   el('session-status').textContent = 'Started a new session.';
 });
 el('points').addEventListener('change', e => selectPoint(Number(e.target.value)));
@@ -571,7 +702,7 @@ function stopAuto(message, preserveQueue = false) {
   refreshTimer = null; pendingRefresh = null;
   if (autoWorker) autoWorker.terminate();
   autoWorker = null; autoJob = null;
-  if (!preserveQueue) queuedRefreshes.clear();
+  if (!preserveQueue) { queuedRefreshes.clear(); siteBatch = null; }
   el('auto-start').disabled = false; el('auto-skip').disabled = true; el('auto-cancel').disabled = true;
   if (message) el('auto-status').textContent = message;
   updateSuggestionActions();
@@ -579,7 +710,11 @@ function stopAuto(message, preserveQueue = false) {
 function finishAuto(message) {
   stopAuto(message, true);
   const next = queuedRefreshes.entries().next();
-  if (!next.done) { const [id, request] = next.value; queuedRefreshes.delete(id); queueRefresh(request.point, request.reference); }
+  if (!next.done) {
+    const [id, request] = next.value; queuedRefreshes.delete(id); queueRefresh(request.point, request.reference);
+    if (!autoWorker && !refreshTimer && siteBatch) runNextSiteTask();
+  }
+  else if (siteBatch) runNextSiteTask();
 }
 el('auto-cancel').addEventListener('click', () => stopAuto('Matching and queued refreshes cancelled. Suggestions that need a refresh remain marked.'));
 function selectedReference() {
@@ -635,6 +770,12 @@ function queueRefresh(point, reference) {
   }, 500);
   updateImages(); updatePick();
 }
+function referenceStillValid(selection, expected) {
+  if (!selection.siteProfile) return JSON.stringify(state.accepted.get(selection.pair)) === expected;
+  if (state.siteProfile !== selection.siteProfile) return false;
+  const comparison = siteCompatibility(selection.siteProfile);
+  return !!comparison && comparison.statuses.get(selection.point.id) === 'unchanged';
+}
 function startMatching(selection, images, refreshing = false, options = {}) {
   const {model, reference, point, pair, pick} = selection;
   const thorough = options.thorough === undefined ? el('auto-thorough').checked : options.thorough;
@@ -654,28 +795,28 @@ function startMatching(selection, images, refreshing = false, options = {}) {
   worker.onmessage = event => {
     if (worker !== autoWorker) return;
     if (state.generation !== generation || state.source !== source) { stopAuto('Matching stopped because the image set changed.'); return; }
-    if (JSON.stringify(state.accepted.get(pair)) !== expected || (state.suggestionRevisions.get(point.id) || 0) !== revision) { finishAuto('Matching stopped because the reference pick changed.'); return; }
+    if (!referenceStillValid(selection, expected) || (state.suggestionRevisions.get(point.id) || 0) !== revision) { finishAuto('Matching stopped because the reference pick changed.'); return; }
     const result = event.data;
     if (result.type === 'backend') el('auto-backend').textContent = result.text;
-    else if (result.type === 'progress' || result.type === 'warning' || result.type === 'verification') el('auto-status').textContent = `${refreshing ? 'Refreshing · ' : ''}${result.text}${queuedRefreshes.size ? ` · ${queuedRefreshes.size} refresh(es) queued` : ''}`;
+    else if (result.type === 'progress' || result.type === 'warning' || result.type === 'verification') el('auto-status').textContent = `${selection.siteProfile ? `Profile GCP ${point.id} · ` : refreshing ? 'Refreshing · ' : ''}${result.text}${queuedRefreshes.size ? ` · ${queuedRefreshes.size} refresh(es) queued` : ''}`;
     else if (result.type === 'candidate-start') { autoJob.current = null; el('auto-skip').disabled = true; }
     else if (result.type === 'orientation') { autoJob.current = {name: result.name, turn: result.turn, total: result.total}; el('auto-skip').disabled = false; }
     else if (result.type === 'candidate-complete') { autoJob.remaining.delete(result.name); autoJob.current = null; el('auto-skip').disabled = true; }
     else if (result.type === 'suggestion') {
       if (autoJob.current && autoJob.current.name === result.name) { autoJob.current = null; el('auto-skip').disabled = true; }
       const target = JSON.stringify([point.id, result.name]);
-      if (!state.accepted.has(target) && (state.suggestionEpochs.get(target) || 0) === epochs.get(target)) state.suggestions.set(target, {x: result.x, y: result.y, revision, stale: false, referencePair: pair, referencePick: expected});
+      if (!state.accepted.has(target) && (state.suggestionEpochs.get(target) || 0) === epochs.get(target)) state.suggestions.set(target, {x: result.x, y: result.y, revision, stale: false, referencePair: pair, referencePick: expected, siteProfile: !!selection.siteProfile, siteProfileSerial: state.siteProfileSerial});
       updateImages(); updatePick();
-    } else if (result.type === 'error') finishAuto(`Matching failed: ${result.text}`);
+    } else if (result.type === 'error') { if (siteBatch) stopAuto(`Profile matching failed: ${result.text}`); else finishAuto(`Matching failed: ${result.text}`); }
     else if (result.type === 'done') finishAuto(`${refreshing ? 'Refresh finished' : 'Finished'}: ${result.found} suggestions; ${result.skipped} images skipped.${result.lastSkip ? ` Last skip: ${result.lastSkip}.` : ''} Review each suggestion.`);
   };
-  worker.onerror = event => { if (worker === autoWorker) finishAuto(`Matching failed: ${event.message || 'worker unavailable'}`); };
+  worker.onerror = event => { if (worker === autoWorker) { if (siteBatch) stopAuto(`Profile matching failed: ${event.message || 'worker unavailable'}`); else finishAuto(`Matching failed: ${event.message || 'worker unavailable'}`); } };
   worker.postMessage({model, reference: reference.file, referenceHeading: reference.heading, thorough, preference, pick: {...pick}, candidates});
 }
 el('auto-skip').addEventListener('click', () => {
   const job = autoJob, current = job && job.current;
   if (!job || !current || !job.remaining.has(current.name)) return;
-  if (state.generation !== job.generation || state.source !== job.source || JSON.stringify(state.accepted.get(job.pair)) !== job.expected || (state.suggestionRevisions.get(job.pointId) || 0) !== job.revision) {
+  if (state.generation !== job.generation || state.source !== job.source || !referenceStillValid(job.selection, job.expected) || (state.suggestionRevisions.get(job.pointId) || 0) !== job.revision) {
     finishAuto('Matching stopped because the reference or image set changed.'); return;
   }
   const remaining = new Set(job.remaining), startTurns = new Map();
@@ -706,6 +847,49 @@ el('accept-suggestion').addEventListener('click', () => {
 });
 el('reject-suggestion').addEventListener('click', () => { const pair = key(); state.suggestionEpochs.set(pair, (state.suggestionEpochs.get(pair) || 0) + 1); state.suggestions.delete(pair); updateImages(); updatePick(); });
 el('refresh-suggestions').addEventListener('click', () => { const selected = selectedReference(); if (selected) queueRefresh(selected.point, selected.reference); });
+function beginSiteRun(selectedOnly) {
+  if (autoWorker || refreshTimer || siteBatch) { el('site-status').textContent = 'Finish or cancel the current matching operation first.'; return; }
+  const profile = state.siteProfile, model = el('auto-model').files[0];
+  if (!profile || !state.source || !state.images.length || !model) { el('site-status').textContent = 'Load a site profile, survey GCP file, images and the ONNX model before matching.'; return; }
+  const comparison = siteCompatibility(profile), selected = selectedOnly ? state.point : null;
+  if (selectedOnly && !selected) { el('site-status').textContent = 'Select a GCP first.'; return; }
+  const points = state.points.filter(point => (!selectedOnly || point === selected) && comparison.statuses.get(point.id) === 'unchanged' && profile.references.has(point.id));
+  if (!points.length) { el('site-status').textContent = 'No compatible GCPs have saved references. Changed, new and renamed GCPs need manual picks.'; return; }
+  const tasks = points.flatMap(point => profile.references.get(point.id).map(reference => ({point, reference})));
+  siteBatch = {profile, model, source: state.source, generation: state.generation, tasks, total: tasks.length, index: 0,
+    preference: el('auto-device').value, thorough: el('auto-thorough').checked, ranking: el('ranking').value,
+    radius: el('radius').value === '' ? Infinity : Number(el('radius').value), unknown: el('unknown').checked,
+    epochs: new Map(state.suggestionEpochs), pointIds: new Set(points.map(point => point.id))};
+  el('auto-skip-note').textContent = '';
+  el('site-status').textContent = `Matching ${points.length} compatible GCP(s) using ${tasks.length} saved reference(s). Changed and new points are excluded.`;
+  runNextSiteTask();
+}
+function runNextSiteTask() {
+  const batch = siteBatch; if (!batch) return;
+  if (state.siteProfile !== batch.profile || state.source !== batch.source || state.generation !== batch.generation) { stopAuto('Profile matching stopped because the profile or survey changed.'); return; }
+  while (batch.index < batch.tasks.length) {
+    const {point, reference} = batch.tasks[batch.index++], asset = batch.profile.images.get(reference.imageId);
+    const comparison = siteCompatibility(batch.profile);
+    if (!asset || !asset.file || comparison.statuses.get(point.id) !== 'unchanged') continue;
+    const candidates = rankCandidates(point, state.images, batch.ranking).filter(({img, estimate}) => {
+      const pair = JSON.stringify([point.id, img.file.name]), existing = state.suggestions.get(pair);
+      const allowedDistance = estimate.distance === null ? batch.unknown : estimate.distance <= batch.radius;
+      return allowedDistance && (img.orientation === 1 || img.orientation === 'Horizontal (normal)') && !state.accepted.has(pair)
+        && (!existing || existing.stale) && (state.suggestionEpochs.get(pair) || 0) === (batch.epochs.get(pair) || 0);
+    }).map(({img}) => img);
+    if (!candidates.length) continue;
+    const selection = {model: batch.model, siteProfile: batch.profile, reference: {file: asset.file, heading: asset.heading}, point, pair: null, pick: {x: reference.x, y: reference.y}};
+    el('site-status').textContent = `Profile reference ${batch.index} of ${batch.total} · GCP ${point.id}. Review suggestions before accepting them.`;
+    startMatching(selection, candidates, false, {preference: batch.preference, thorough: batch.thorough});
+    return;
+  }
+  const count = Array.from(state.suggestions.keys()).filter(pair => batch.pointIds.has(JSON.parse(pair)[0])).length;
+  siteBatch = null;
+  el('site-status').textContent = `Profile matching finished. ${count} unreviewed suggestion(s) remain for the compatible GCPs. Review each one.`;
+  el('auto-status').textContent = 'Profile matching finished.';
+}
+el('site-run-selected').addEventListener('click', () => beginSiteRun(true));
+el('site-run-all').addEventListener('click', () => beginSiteRun(false));
 el('export').addEventListener('click', () => {
   if (!state.accepted.size) { status('Accept at least one pick before exporting.'); return; }
   download(exportPicks(state.crs, state.points, state.accepted), 'gcp_list.txt', 'text/plain');

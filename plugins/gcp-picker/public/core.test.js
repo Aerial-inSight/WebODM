@@ -1,11 +1,25 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
-const {distance, reviewCropGeometry, cameraMetadata, imageHeading, candidateEstimate, rankCandidates, parsePoints, exportPicks, parseObservations, parseSession, compareProfile, matchCrop, rotationGeometry, inverseRotation, rotationCandidates, projectMatches} = require('./core');
+const {distance, reviewCropGeometry, cameraMetadata, imageHeading, candidateEstimate, rankCandidates, parsePoints, exportPicks, parseObservations, parseSession, compareProfile, parseSiteProfile, matchCrop, rotationGeometry, inverseRotation, rotationCandidates, projectMatches} = require('./core');
 const path = require('node:path');
 const webpack = require('webpack');
 const exifr = require('exifr');
 const {efficientLoFtrCpuNodes, isEmptyMatchGpuError} = require('./auto-device');
+
+test('site profiles validate references and preserve survey coordinates', () => {
+  const source = 'EPSG:4326\nA -106.000000 35.0 10.250';
+  const valid = {kind: 'webodm-gcp-site-profile', version: 1, source, images: [{id:'i0', name:'a.jpg', type:'image/jpeg', size:3, width:1200, height:1200, heading:null, data:'data:image/jpeg;base64,AQID'}], references: [{id:'A', imageId:'i0', x:100, y:200}]};
+  const parsed = parseSiteProfile(valid);
+  assert.equal(parsed.points[0].x, '-106.000000');
+  assert.equal(parsed.points[0].z, '10.250');
+  assert.equal(parsed.references.get('A')[0].x, 100);
+  assert.throws(() => parseSiteProfile({...valid, references:[{id:'A',imageId:'i0',x:1200,y:20}]}), /invalid reference/i);
+  assert.throws(() => parseSiteProfile({...valid, images:[{...valid.images[0], data:'data:text/html;base64,AQID'}]}), /invalid image data/i);
+  assert.throws(() => parseSiteProfile({...valid, references:[valid.references[0],valid.references[0]]}), /duplicate/i);
+  assert.throws(() => parseSiteProfile({...valid, references:[{...valid.references[0],id:'missing'}]}), /invalid reference/i);
+  assert.throws(() => parseSiteProfile({...valid, images:[{...valid.images[0],size:4}]}), /invalid image data/i);
+});
 
 test('GPU compatibility targets known float16 nodes and identifies empty-match dispatches', () => {
   const nodes = efficientLoFtrCpuNodes();
