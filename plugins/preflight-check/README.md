@@ -23,6 +23,24 @@ verified. Always independently verify horizontal units, vertical units and
 vertical datum; a horizontal CRS alone does not establish the elevation
 reference. Observations without a name are grouped by their numeric X/Y/Z.
 
+The NOAA GEOID18 lookup sends the average image GPS position to NOAA via an
+authenticated fixed-origin proxy. A suggested GPS Z offset is the negative of
+the signed geoid height. The control next to `gps-z-offset` in the options
+dialog applies the value only after confirming the height references; saving
+the options is still required. WebODM's image map must have finished loading
+GPS metadata for this control. A single value is an approximation across a
+site, and GEOID18 expects compatible NAD83(2011) ellipsoid heights. Verify the
+output datum for the region and avoid a second vertical transformation.
+Fully restart WebODM after installing or replacing the plugin so its Python
+lookup endpoint is loaded.
+
+The preflight elevation check compares the median paired camera altitude minus
+takeoff-relative altitude and geoid height to the range of unique control
+coordinates. Confirm the GCP vertical units and references explicitly. The
+estimate is for the takeoff reference, not terrain beneath each image. The
+warning tolerance is configurable; terrain relief and altitude errors can cause
+differences. Agreement does not prove the data are accurate.
+
 File checks read image headers and metadata rather than fully decoding every
 image, so they cannot rule out all damaged or unreadable imagery. Missing GPS,
 camera metadata, or a control file may be intentional. Video frames are not
@@ -43,7 +61,7 @@ From the repository root, `python plugins/preflight-check/package.py` creates
 It refuses to replace an existing archive; pass a different output path when
 creating another test package.
 
-Run `node --test core.test.js scan.test.js webodm-gcp.test.js` from `public`.
+Run `node --test core.test.js scan.test.js geoid.test.js webodm-gcp.test.js` from `public`.
 After building, `node --test browser.test.cjs` tests the hook, preview,
 file changes and cancellation using an installed WebODM frontend bundle and
 Microsoft Edge. Set `WEBODM_MAIN_BUNDLE` and `PREFLIGHT_TEST_BROWSER` when those

@@ -2,6 +2,7 @@ const React = window.React;
 require('./preflight.css');
 const {scanFiles} = require('./scan');
 const {uploadName} = require('./core');
+const {meanLocation, takeoffComparison, lookup} = require('./geoid');
 const h = React.createElement;
 
 function range(records, key) {
@@ -18,7 +19,7 @@ function sameSelection(snapshot, files) {
 class Preflight extends React.Component {
   constructor(props) {
     super(props);
-    this.state = {running: false, result: null, progress: '', error: '', hash: false, imageQuery: '', preview: null};
+    this.state = {running: false, result: null, progress: '', error: '', hash: false, imageQuery: '', preview: null, geoid: null, geoidBusy: false, geoidError: '', unit: '', tolerance: '10', compatible: false};
     this.runId = 0; this.snapshot = null; this.mounted = false;
   }
   componentDidMount() { this.mounted = true; }
@@ -26,7 +27,7 @@ class Preflight extends React.Component {
     if (this.snapshot && !sameSelection(this.snapshot, this.files())) {
       this.revokePreview();
       this.runId++; this.snapshot = null;
-      if (this.state.running || this.state.result) this.setState({running: false, result: null, preview: null, progress: '', error: 'Selected files changed. Run preflight again.'});
+      if (this.state.running || this.state.result) this.setState({running: false, result: null, preview: null, progress: '', geoid: null, geoidBusy: false, error: 'Selected files changed. Run preflight again.'});
     }
   }
   componentWillUnmount() { this.mounted = false; this.runId++; this.revokePreview(); }
@@ -44,7 +45,7 @@ class Preflight extends React.Component {
     if (!files.length) { this.setState({error: 'Select images or other task files first.'}); return; }
     const id = ++this.runId, snapshot = signature(files); this.snapshot = snapshot;
     this.revokePreview();
-    this.setState({running: true, result: null, preview: null, imageQuery: '', error: '', progress: 'Starting preflight…'});
+    this.setState({running: true, result: null, preview: null, imageQuery: '', geoid: null, geoidBusy: false, geoidError: '', compatible: false, error: '', progress: 'Starting preflight…'});
     const cancelled = () => !this.mounted || this.runId !== id || !sameSelection(snapshot, this.files());
     try {
       const result = await scanFiles(files, {hash: this.state.hash, cancelled, progress: item => { if (!cancelled()) this.setState({progress: item.text}); }});
@@ -53,6 +54,38 @@ class Preflight extends React.Component {
       if (this.mounted && this.runId === id) { this.snapshot = null; this.setState({running: false, result: null, progress: '', error: error.message}); }
     }
   };
+  lookupGeoid = async () => {
+    const id = this.runId;
+    this.setState({geoidBusy: true, geoid: null, geoidError: ''});
+    try {
+      const location = meanLocation(this.state.result.records.map(record => record.gps));
+      const geoid = await lookup(location);
+      if (this.mounted && id === this.runId && this.snapshot && sameSelection(this.snapshot, this.files())) this.setState({geoid, geoidBusy: false});
+    } catch (error) {
+      if (this.mounted && id === this.runId) this.setState({geoidBusy: false, geoidError: error.message});
+    }
+  };
+  renderElevationCheck(result) {
+    const {geoid, geoidBusy, geoidError, unit, tolerance, compatible} = this.state;
+    const threshold = Number(tolerance);
+    const validThreshold = tolerance !== '' && Number.isFinite(threshold) && threshold >= 0;
+    const comparison = geoid && validThreshold && compatible ? takeoffComparison(result.records, result.controls, geoid.geoidHeight, unit, threshold) : null;
+    return h('div', {className:'preflight-control'},
+      h('strong', null, 'NOAA GEOID18 and elevation consistency'),
+      h('p', null, 'Lookup sends the average image GPS position to NOAA. GEOID18 uses NAD83(2011) ellipsoid heights and supplies NAVD88 heights in the contiguous US; confirm that these references match your data. Other regions may use different vertical datums.'),
+      h('button', {type:'button', disabled:geoidBusy, onClick:this.lookupGeoid}, geoidBusy ? 'Looking up NOAA…' : 'Look up NOAA geoid height'),
+      geoidError ? h('p', {role:'alert'}, geoidError) : null,
+      geoid ? h('div', null,
+        h('p', null, `GEOID18 at ${geoid.location.lat.toFixed(6)}, ${geoid.location.lon.toFixed(6)} (${geoid.location.count} images): geoid height ${geoid.geoidHeight.toFixed(3)} m; suggested gps-z-offset ${geoid.offset.toFixed(3)} m. Review and apply it in Processing Options; GCP elevations are not changed.`),
+        geoid.location.radiusMeters > 10000 ? h('p', {role:'alert'}, `Image positions extend ${(geoid.location.radiusMeters / 1000).toFixed(1)} km from the average location. One geoid offset may not represent the whole site; verify the variation.`) : null,
+        h('label', null, 'GCP vertical units ', h('select', {value:unit, onChange:e => this.setState({unit:e.target.value})},
+          h('option', {value:''}, 'Select units'), h('option', {value:'m'}, 'Meters'), h('option', {value:'ft'}, 'International feet'), h('option', {value:'usft'}, 'US survey feet'))),
+        h('label', null, h('input', {type:'checkbox', checked:compatible, onChange:e => this.setState({compatible:e.target.checked})}), ' I have verified that camera heights are compatible NAD83(2011) ellipsoidal heights, relative altitudes are relative to takeoff, and GCP heights use the corresponding GEOID18 orthometric datum.'),
+        h('label', null, 'Warning tolerance (meters) ', h('input', {type:'number', min:'0', step:'any', value:tolerance, onChange:e => this.setState({tolerance:e.target.value})})),
+        !validThreshold ? h('p', {role:'alert'}, 'Enter a nonnegative tolerance.') : null,
+        comparison ? h('p', {role:comparison.warning ? 'alert' : undefined}, `${comparison.warning ? 'Warning: ' : ''}Estimated takeoff elevation ${comparison.estimate.toFixed(2)} m (${comparison.images} images); GCP elevation range ${comparison.low.toFixed(2)}–${comparison.high.toFixed(2)} m (${comparison.points} unique coordinates); difference from range ${comparison.difference.toFixed(2)} m. This is advisory, not a survey accuracy test; takeoff and GCP terrain can differ.`)
+          : h('p', null, 'Comparison unavailable until references and GCP units are confirmed and usable paired camera altitudes and GCP observations are present. Relative altitude is not terrain height beneath each image.')) : null);
+  }
   renderResult(result) {
     const records = result.records, gps = records.filter(r => r.gps), groups = Object.entries(result.warnings);
     const filtered = records.filter(record => record.name.toLowerCase().includes(this.state.imageQuery.toLowerCase()));
@@ -72,6 +105,7 @@ class Preflight extends React.Component {
           h('li', {key:index}, `${record.name} — GPS ${record.gps ? 'available' : 'unavailable'}; ${record.dimensions ? `${record.dimensions.width} × ${record.dimensions.height}` : 'dimensions unavailable'}; ${[record.make, record.model].filter(Boolean).join(' ') || 'camera unavailable'}; heading ${Number.isFinite(record.heading) ? `${record.heading}°` : 'unavailable'}. `,
             h('button', {type:'button', disabled:!(record.file instanceof Blob), onClick:() => this.previewImage(record)}, 'Inspect image'))))),
       this.state.preview ? h('div', {className:'preflight-image-preview'}, h('strong', null, this.state.preview.name), ' ', h('button', {type:'button', onClick:this.closePreview}, 'Close image'), h('img', {src:this.state.preview.url, alt:`Selected image ${this.state.preview.name}`})) : null,
+      this.renderElevationCheck(result),
       result.controls.map(control => h('div', {key: control.name, className: 'preflight-control'},
         h('strong', null, `${control.name}: ${control.observations.length} valid observation(s), ${control.points.size} identifiable point(s).`),
         h('div', null, `CRS: ${control.crs || 'unavailable'}`),
@@ -96,4 +130,49 @@ class Preflight extends React.Component {
   }
 }
 
+class GeoidOption extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = {busy:false, result:null, error:'', confirmed:false};
+    this.active = true;
+  }
+  componentWillUnmount() { this.active = false; }
+  calculate = async () => {
+    this.setState({busy:true, result:null, error:'', confirmed:false});
+    try {
+      const exif = this.props.getExifData() || [];
+      const location = meanLocation(exif.map(item => item.gps && ({lat:item.gps.latitude, lon:item.gps.longitude})));
+      const result = await lookup(location);
+      if (this.active) this.setState({busy:false, result});
+    } catch (error) {
+      if (this.active) this.setState({busy:false, error:error.message});
+    }
+  };
+  apply = () => {
+    const option = this.props.options['gps-z-offset'];
+    if (!option || typeof option.setValue !== 'function') { this.setState({error:'The GPS offset control is unavailable. Enter the value manually.'}); return; }
+    const current = option.getValue();
+    if (current !== undefined && String(current) !== String(this.state.result.offset.toFixed(3)) && !window.confirm(`Replace the current gps-z-offset (${current}) with ${this.state.result.offset.toFixed(3)} m?`)) return;
+    option.setValue(this.state.result.offset.toFixed(3));
+    this.setState({error:'Offset applied to this options dialog. Save the options to keep it.'});
+  };
+  render() {
+    const {busy, result, error, confirmed} = this.state;
+    return h('div', {className:'preflight-geoid-option'},
+      h('button', {type:'button', disabled:busy, onClick:this.calculate}, busy ? 'Looking up NOAA…' : 'Calculate offset from NOAA GEOID18'),
+      h('p', null, 'Sends the average image GPS location to NOAA. GEOID18 is intended for compatible NAD83(2011) ellipsoid heights; confirm the output vertical datum for your region. A single offset is an approximation and may duplicate another vertical transformation.'),
+      result ? h('div', null,
+        h('p', null, `GEOID18 at ${result.location.lat.toFixed(6)}, ${result.location.lon.toFixed(6)} (${result.location.count} images): geoid height ${result.geoidHeight.toFixed(3)} m; suggested gps-z-offset ${result.offset.toFixed(3)} m.`),
+        result.location.radiusMeters > 10000 ? h('p', {role:'alert'}, `Image positions extend ${(result.location.radiusMeters / 1000).toFixed(1)} km from the average. Verify geoid variation across the site before using one offset.`) : null,
+        h('label', null, h('input', {type:'checkbox', checked:confirmed, onChange:e => this.setState({confirmed:e.target.checked})}), ' I verified the source and target height references and that no other transformation applies this offset.'),
+        h('button', {type:'button', disabled:!confirmed, onClick:this.apply}, 'Apply offset')) : null,
+      error ? h('p', {role:'status'}, error) : null);
+  }
+}
+
 window.PluginsAPI.Dashboard.addNewTaskPanelItem(() => Preflight);
+if (typeof window.PluginsAPI.Dashboard.presetDialogOptionsReady === 'function') {
+  window.PluginsAPI.Dashboard.presetDialogOptionsReady(({getExifData, options}) => ({
+    controls: {'gps-z-offset': h(GeoidOption, {getExifData, options})}
+  }));
+}

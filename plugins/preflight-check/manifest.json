@@ -2,7 +2,7 @@
   "name": "Preflight Check",
   "webodmMinVersion": "4.0.0",
   "description": "Review image metadata and control observations before processing.",
-  "version": "0.1.2",
+  "version": "0.2.1",
   "author": "Aerial Insight",
   "tags": ["preflight", "images", "gcp"],
   "experimental": true,

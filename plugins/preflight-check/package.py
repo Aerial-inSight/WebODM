@@ -7,10 +7,10 @@ from zipfile import ZIP_DEFLATED, ZipFile
 root = Path(__file__).resolve().parent
 version = json.loads((root / 'manifest.json').read_text(encoding='utf-8'))['version']
 output = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else root.parent / 'releases' / f'preflight-check-{version}.zip'
-files = ['__init__.py', 'plugin.py', 'manifest.json', 'README.md',
+files = ['__init__.py', 'plugin.py', 'geoid.py', 'manifest.json', 'README.md',
          'licenses/EXIFR-LICENSE.txt',
          'public/package.json', 'public/webpack.config.js', 'public/core.js',
-         'public/scan.js', 'public/preflight.js', 'public/preflight.css',
+         'public/scan.js', 'public/geoid.js', 'public/preflight.js', 'public/preflight.css',
          'public/build/preflight.js']
 missing = [name for name in files if not (root / name).is_file()]
 if missing:

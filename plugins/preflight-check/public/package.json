@@ -1,6 +1,6 @@
 {
   "name": "webodm-preflight-check",
-  "version": "0.1.2",
+  "version": "0.2.1",
   "private": true,
   "scripts": {"build": "webpack --mode production"},
   "dependencies": {"exifr": "6.3.0"},
