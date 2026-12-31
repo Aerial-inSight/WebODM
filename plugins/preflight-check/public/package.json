@@ -1,0 +1,8 @@
+{
+  "name": "webodm-preflight-check",
+  "version": "0.1.2",
+  "private": true,
+  "scripts": {"build": "webpack --mode production"},
+  "dependencies": {"exifr": "6.3.0"},
+  "devDependencies": {"css-loader": "^6.11.0", "playwright-core": "1.51.1", "style-loader": "^3.3.4", "webpack": "5.89.0", "webpack-cli": "^5.1.4"}
+}
